@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "files": {
+    "src/components/ui/agent-crew.tsx": "c4b352a5c75cdfaacfe18c8de7987ae8abe56c62e0c9cfe0f213b6c4d3d74b05",
+    "src/components/ui/crew-copy.ts": "d9610f38bb1d4b93c21e64328362a512c74c102f92ad95eb20fcb637b60715fd",
+    "src/components/ui/rounded-path.ts": "052f3700eff81cbc406dc82ae843657d3afe9180ae201c703d6de46e29981639",
+    "src/styles/crew.css": "fee953158c071fab48df4092439a711ff296a3d63f1cff8acfde0fa1d4a3cae0",
+    "src/components/ui/avatar.tsx": "4a81a3e24294562e84b6b9947b328a233c47c9d770d0f501e020333c036bbe6c",
+    "src/components/ui/css-inject.ts": "8c5e3e0a9e310344a944adc9b536f28d8ac96faf95fd8b65b67b5da348da2072",
+    "src/components/ui/badge.tsx": "fd172f0f23fd1ccc45e067b5586650c68a93b86296b3f811ec4c893db65bcb91",
+    "src/components/ui/card.tsx": "4284eb6e5822c90002c816f35691b11a521e2748d2d0b42ab1ce41e53dd83024",
+    "src/components/ui/spinner.tsx": "5132007920b9143a6bab3eee0749a0e7b781766d29565c1ca975d3de68e9fad7",
+    "src/components/ui/model-icon.tsx": "552d1ba1b6bf0efd48566500fdc43664b80358187c1b97b438735baf38795cab",
+    "src/components/ui/plugin-icon.tsx": "32925c79ab7dd18a19ec3fc568242f79ff35d0e5b7e1c9f7fcf48c72e7415e4f",
+    "src/components/ui/agent-icon.tsx": "ddc32ce1faf908c25bd34836b2bfa59156801c65fdd9575c6986c348072ec3f1",
+    "src/components/ui/flow-line.tsx": "b54135356db1c168de590306218c50550cad85c16a10bd4d8121329835982461",
+    "src/styles/flow-line.css": "4f84b182efc97e0b5332d82f8c60398b830b8256e1a44f3bc7d0c149fd5c4c3c",
+    "src/components/ui/agent-flame-graph.tsx": "5c8049886c6f8b42235e712118a6273b847e8f8850377a754dcb7007c17a96d9",
+    "src/styles/agent-flame-graph.css": "8d9ad4060831847dba40b7c762336a88a3664747184ff1c9caf608e5cee88ead",
+    "src/components/ui/context-map.tsx": "a948bffde8f5d99bb8fa5a93d3b21a28b3aed4b9f4d11edcbada474b9e8e3914",
+    "src/styles/context-map.css": "595485cc5d928163ab21b89f36038f85292ef0918bff28a8f57f517da80bd382",
+    "src/components/ui/button.tsx": "e939a67d6558f4ebbe45a9a24c45077555a904305ea35962742bdeafdcf47d79",
+    "src/components/ui/kbd.tsx": "f2d5f2f78380be2dd12c5257bcd381d7a7d75844f74b52cff1c3b10b17a6f821",
+    "src/components/ui/separator.tsx": "7f70e64c7e05a075f68b1512957717e5ab80c06584a94642018417ae96bb92a2"
+  }
+}

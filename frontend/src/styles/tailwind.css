@@ -1,0 +1,296 @@
+/* Tailwind 入口。
+ *
+ * 只服务 shadcn / assistant-ui 生成的组件 —— 项目原有的界面
+ * 仍然用 styles/*.css 那套自带样式，两者并存。
+ *
+ * 这个文件被 shadcn 的 init 改写过一次，那次改写直接覆盖了项目的
+ * 主题变量（`--muted` 从灰色变成近白、`--accent` 从蓝色变成近白），
+ * 并且给 html 加了 `@apply font-sans` 换掉界面字体。现象是对话页的
+ * 次要文字几乎看不见、发送按钮白底白字。
+ *
+ * 现在的原则很明确：**这里只做映射，不定义任何语义色，也不碰
+ * 全局元素样式。** shadcn 需要的那套 `--background` / `--muted` 等
+ * 变量名保留，但值全部指向项目已有的变量。
+ */
+
+/* 层叠顺序必须先声明。
+ *
+ * Tailwind 的完整入口 `@import "tailwindcss"` 会自己写下
+ * `@layer theme, base, components, utilities;`，但这里只引了
+ * theme.css 和 utilities.css（不引 preflight，理由见下面 @layer base
+ * 的注释）。结果是层序由「第一次出现」决定：theme → utilities，
+ * 而我自己的 `@layer base` 在文件后面才出现，于是 base 排在
+ * utilities **之后** —— 优先级反而比工具类高。
+ *
+ * 症状很具体：下面那条 `button { background: transparent }` 压掉了
+ * 所有 shadcn 按钮的 `bg-primary`，发送按钮变成透明底，而 div 上的
+ * `bg-background` 却正常（没有 base 规则碰它）。这类错误只在按钮上
+ * 出现，很容易误判成 variant 写错了。
+ *
+ * 显式声明层序，让它和 Tailwind 默认的一致。 */
+@layer theme, base, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "tw-animate-css";
+@import "tw-shimmer";
+
+@custom-variant dark (&:is(.dark *));
+
+/* 唯一允许的全局重置：给 shadcn 组件一个确定的边框色。
+ *
+ * 不引 preflight，也不给 body/html 加 @apply ——
+ * 那会把这套精心调过的界面整体改一遍（字体、字号、背景色全变）。
+ *
+ * 但完全不重置也不行：shadcn 的组件是按「有 preflight」写的，
+ * 少了它，浏览器对表单元素的默认样式会漏出来。最典型的是
+ * `<textarea>` 默认 `font-family: monospace`，输入框里就变成等宽字。
+ * 下面这几条是 preflight 里真正必要的部分。 */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop {
+    border-color: var(--color-border, currentColor);
+  }
+
+  /* 表单元素默认不继承字体，这是浏览器的规范行为而不是 bug。
+     preflight 会重置它；我们只重置这几个元素，不动全局。 */
+  button,
+  input,
+  optgroup,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+  }
+
+  /* textarea 默认允许用户拖拽改大小，在聊天输入框里会破坏布局 */
+  textarea {
+    resize: vertical;
+  }
+
+  /* 按钮和输入框在部分浏览器里有默认边框和背景 */
+  button,
+  input,
+  select,
+  textarea {
+    background: transparent;
+    border: 0 solid;
+  }
+
+  /* 关掉表单控件的默认焦点框。
+   *
+   * 浏览器对 input/textarea 有默认的 `outline: auto`，聚焦时画一圈
+   * 系统色描边。这个圈在圆角卡片里很突兀，而且和组件自己的视觉语言
+   * 冲突。
+   *
+   * 为什么不能用 `outline: none` 就完事：那会让键盘用户完全看不到
+   * 焦点在哪。但这里的情况特殊 —— 输入框的焦点由外层 ComposerBar
+   * 的 `focus-within:border-foreground/25` 表达（边框变深），
+   * 所以视觉提示没有丢，只是换了个更贴合设计的位置。
+   *
+   * 注意 WebView 里鼠标点击也会命中 `:focus-visible`（实测如此），
+   * 所以不能靠 focus-visible 区分鼠标和键盘 —— 那样点击时还会
+   * 冒出一圈。这里统一关掉，靠外层边框表达焦点。 */
+  input,
+  textarea,
+  select {
+    outline: none;
+  }
+}
+
+/* 语义色映射：把 shadcn 的变量名接到项目已有的变量上。
+ *
+ * 用 `inline` 让 Tailwind 直接内联 var() 引用，而不是在编译期
+ * 求值 —— 这样深色模式切换时组件会跟着变（.dark 覆盖的是
+ * 项目自己的 --bg / --text，而不是这里的映射）。 */
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--panel);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--panel);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--accent);
+  --color-primary-foreground: #ffffff;
+  --color-secondary: var(--panel);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--panel);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--panel);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--danger-fg);
+  --color-destructive-foreground: #ffffff;
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--accent);
+
+  /* 字体沿用项目的界面字体栈，不引 Geist。
+   *
+   * shadcn 默认会装 @fontsource-variable/geist 并把 --font-sans 指过去，
+   * 但项目的字体已经在 public/style.css 里定好了（含中文字重回退），
+   * 换掉会让中文渲染变差。 */
+  --font-sans: var(--ui-font, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif);
+  --font-heading: var(--font-sans);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+
+  @keyframes collapsible-down {
+    from {
+      height: 0;
+    }
+    to {
+      height: var(--collapsible-panel-height, auto);
+    }
+  }
+  @keyframes collapsible-up {
+    from {
+      height: var(--collapsible-panel-height, auto);
+    }
+    to {
+      height: 0;
+    }
+  }
+}
+
+/* 只给 shadcn 自己的圆角基准一个值。
+ *
+ * 其余语义色（--background / --muted / --accent …）一律不在这里定义：
+ * 它们由上面的 @theme inline 映射到项目变量，重复定义只会把
+ * 项目的值盖掉。 */
+:root {
+  --radius: 0.625rem;
+
+  /* 滚动条的滑块色。
+   *
+   * 从 --muted 派生而不是另给一组值：深色模式覆盖的是 --muted，
+   * 而 var() 引用会重新解析，所以整套颜色跟着主题走，不用写第二遍。
+   * 中性色是有意的 —— 滚动条是家具，不是强调色。 */
+  --scrollbar-thumb: color-mix(in oklab, var(--muted) 38%, transparent);
+  --scrollbar-thumb-hover: color-mix(in oklab, var(--muted) 62%, transparent);
+  --scrollbar-thumb-active: color-mix(in oklab, var(--muted) 85%, transparent);
+}
+
+/* ------------------------------------------------------------------ */
+/* 滚动条                                                              */
+/* ------------------------------------------------------------------ */
+
+/* 长列表用的安静滚动条 —— 消息区和设置页主体。
+ *
+ * 故意不用 no-scrollbar：那个工具只适合「已经有别的信号说明还有内容」
+ * 的地方（下拉菜单在最后一行被裁掉就是信号）。对话记录没有这种信号，
+ * 滚动条是读者判断「还有多少没看」的唯一依据，所以要留着，只是更轻。
+ *
+ * 槽宽固定 10px 而不是覆盖式。Chromium 会为样式化的
+ * ::webkit-scrollbar 预留布局宽度，真正的覆盖式需要 JS 淡入淡出。
+ * 滑块看起来约 4px，是因为透明边框 + background-clip: content-box
+ * 把它内缩在槽里。
+ *
+ * **这里的 scrollbar-width / scrollbar-color 是故意不写的，不能加回来。**
+ * 只要设置其中一个，Chromium 就会丢弃该元素上所有 ::-webkit-scrollbar
+ * 规则，退回平台滚动条 —— 在 Windows 上就是带上下箭头的经典滚动条。
+ * 两套是互斥的，不是互补的：这个工具是「样式化」那个，所以只能用伪元素。 */
+@utility quiet-scrollbar {
+  &::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  /* Chromium 的步进按钮 —— 轨道两端的箭头。
+   *
+   * display: none 是我们希望生效的声明，写在最前面，凡是 Chromium
+   * 认它的地方就它赢。但它对这些伪元素并不可靠，所以后面每一条
+   * 「靠几何尺寸消除按钮」的属性都跟着写：一个 0x0、无内边距、
+   * 无背景、无边框的盒子什么都画不出来，也占不到槽的任何位置。
+   * display 被认了就没了；不被认也还是没了，因为那个盒子已经不存在。 */
+  &::-webkit-scrollbar-button {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
+    width: 0;
+    height: 0;
+    padding: 0;
+    background: none;
+    border: 0;
+  }
+
+  /* 每个按钮状态都要显式点名。上面那个简写只匹配基础伪元素，
+     Chromium 会给各状态保留自己的默认按钮，不覆盖就还在。 */
+  &::-webkit-scrollbar-button:single-button,
+  &::-webkit-scrollbar-button:vertical:start:increment,
+  &::-webkit-scrollbar-button:vertical:start:decrement,
+  &::-webkit-scrollbar-button:vertical:end:increment,
+  &::-webkit-scrollbar-button:vertical:end:decrement,
+  &::-webkit-scrollbar-button:horizontal:start:increment,
+  &::-webkit-scrollbar-button:horizontal:start:decrement,
+  &::-webkit-scrollbar-button:horizontal:end:increment,
+  &::-webkit-scrollbar-button:horizontal:end:decrement {
+    display: none;
+    width: 0;
+    height: 0;
+    padding: 0;
+    background: none;
+    border: 0;
+  }
+
+  /* 角落方块只在横竖两个滚动条相遇时存在，否则会在右下角画出一个实心方块。 */
+  &::-webkit-scrollbar-corner {
+    display: none;
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border: 3px solid transparent;
+    background-clip: content-box;
+    border-radius: 9999px;
+    /* 只动颜色：它不触发重排，而这条曲线是整个应用里指针发起的
+       交互统一用的强缓出。 */
+    transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  /* 悬停加深只在真有指针时生效：触屏上一次点击会把滑块卡在悬停态。 */
+  @media (hover: hover) and (pointer: fine) {
+    &:hover::-webkit-scrollbar-thumb {
+      background-color: var(--scrollbar-thumb-hover);
+    }
+  }
+
+  /* 拖拽中的滑块。故意写在悬停规则之后：两个选择器优先级相同，
+     而拖拽不会让指针停止悬停，只有源码顺序能让更强的状态赢。
+     同样加了媒体查询 —— 触摸拖拽没有可结束的悬停。 */
+  @media (hover: hover) and (pointer: fine) {
+    &::-webkit-scrollbar-thumb:active {
+      background-color: var(--scrollbar-thumb-active);
+    }
+  }
+}
+
+/* 不管滚动条出没出现，都把槽位预留出来。
+ *
+ * quiet-scrollbar 单独用还是会在滚动条首次出现的那一刻让内容重排：
+ * Chromium 只在真的画出滚动条时才占用那 10px，所以从「放得下」跨到
+ * 「要滚动」的瞬间，槽旁边的所有东西都会横移。这个工具就是那种内容
+ * 经常停在这条临界线上的滚动容器的解药 —— scrollbar-gutter: stable
+ * 从一开始就预留槽位，滚动条出现时除了它自己什么都不变。
+ *
+ * 故意不并入 quiet-scrollbar，也不是每个用了那个工具的地方都加：
+ * 内容放得下时预留的槽就是白占的宽度。对长对话记录和设置页主体这是
+ * 划算的取舍，对模型选择菜单（浮动列表，常常比最大高度短）和
+ * markdown 代码块（每个小块的滚动条大多数时候根本不滚）就不划算。 */
+@utility scrollbar-stable {
+  scrollbar-gutter: stable;
+}
+
+@custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
+@custom-variant data-closed (&:where([data-state="closed"], [data-closed]:not([data-closed="false"])));

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=Anser
+Comment=Anser desktop app
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/anser %u
+Terminal=false
+Type=Application
+Icon=anser
+Categories=Utility;
+StartupWMClass=anser
+
+ 

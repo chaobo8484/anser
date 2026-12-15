@@ -1,0 +1,70 @@
+/* ---------------- Arc 组件的设计 token 映射 ----------------
+
+   Arc 的组件（morph-select）用一套自己的语义 token：
+   --surface / --foreground / --border-strong / --space-2 等 28 个。
+   这套 token 原本由 Arc 的 theming 层提供，我们没有整套接入，
+   而是在这里把它们映射到应用已有的 CSS 变量上。
+
+   这样做的好处：
+     1. 深浅色自动跟随 —— 目标变量已经在 :root / .dark 里成对定义，
+        这里只写一次映射，不需要为深色再写一遍。
+     2. 字号缩放自动跟随 —— 尺寸类 token 乘了 --ui-scale，
+        用户调大界面字号时下拉框也跟着变大。
+
+   命名对应关系：
+     Arc              → 应用
+     --surface        → --panel         （控件表面）
+     --surface-raised → --panel         （浮层表面，同色即可）
+     --surface-muted  → --pill          （悬停底）
+     --foreground     → --text
+     --text-secondary → --fg-2
+     --text-muted     → --muted
+     --border         → --border
+   */
+
+:root {
+  /* 表面与文字 */
+  --surface: var(--panel);
+  --surface-raised: var(--panel);
+  --surface-muted: var(--pill);
+  --foreground: var(--text);
+  --text-secondary: var(--fg-2);
+  --text-muted: var(--muted);
+  --text-field: var(--text);
+
+  /* 边框：Arc 分三档，这里用半透明线叠加出层次 */
+  --border: var(--line);
+  --border-strong: var(--border);
+  --border-subtle: var(--line-2);
+
+  /* 阴影：浅色下用极轻的投影，深色下几乎不可见（.dark 里覆盖） */
+  --shadow-resting: 0 1px 2px rgb(0 0 0 / 0.05);
+  --shadow-floating: 0 8px 24px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.06);
+
+  /* 圆角与间距 */
+  --radius-pill: 999px;
+  --space-2: calc(8px * var(--ui-scale));
+
+  /* 字体：与 body 保持一致 */
+  --font-body: -apple-system, 'Segoe UI', 'Microsoft YaHei', Roboto, sans-serif;
+  --text-xs: calc(11px * var(--ui-scale));
+  --text-sm: calc(12.5px * var(--ui-scale));
+  --tracking-body: 0;
+  --leading-body: 1.45;
+
+  /* 控件高度：与设置页的分段按钮（30px）对齐 */
+  --control-height-md: calc(30px * var(--ui-scale));
+
+  /* 时长与缓动：取自 motion-tokens.ts，保持一致 */
+  --duration-instant: 100ms;
+  --duration-fast: 150ms;
+  --duration-standard: 200ms;
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 深色下阴影要更重一点才看得出浮层，边框也换成已有的半透明白 */
+.dark {
+  --shadow-resting: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-floating: 0 10px 28px rgb(0 0 0 / 0.45), 0 2px 8px rgb(0 0 0 / 0.3);
+  --border-strong: rgb(255 255 255 / 0.16);
+}

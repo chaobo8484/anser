@@ -1,0 +1,1146 @@
+/* ------------------------------------------------------------------ */
+/* ContextMap — what fills an agent's context window                  */
+/*                                                                    */
+/* A squarified treemap built from DOM tiles, not SVG: every label has */
+/* to truncate, every tile carries two lines, and the shapes come from */
+/* the layout rather than from a charting library.                    */
+/* ------------------------------------------------------------------ */
+/* Self-contained box model: this stylesheet ships without Tailwind, so the
+   rule every box below assumed — `* { box-sizing: border-box }` from the
+   preflight — is declared here, scoped to the panel's own root. */
+.ctxm,
+.ctxm *,
+.ctxm *::before,
+.ctxm *::after {
+  box-sizing: border-box;
+}
+.ctxm {
+  --ctxm-card: #ffffff;
+  --ctxm-line: #ececec;
+  --ctxm-ink: #171717;
+  --ctxm-text: #6b6b6b;
+  --ctxm-muted: #8a8a8a;
+  --ctxm-soft: #f4f4f5;
+  --ctxm-hatch: #ececee;
+  --ctxm-ok: #15803d;
+  --ctxm-ok-bg: #e7f6ec;
+  --ctxm-tight: #b45309;
+  --ctxm-tight-bg: #fdf0dd;
+  --ctxm-full: #b91c1c;
+  --ctxm-full-bg: #fdeaea;
+  border-radius: 14px;
+  background: var(--ctxm-card);
+  padding: 12px;
+  box-shadow:
+    0 0 0 1px var(--ctxm-line),
+    0 1px 2px rgb(0 0 0 / 0.04);
+  color: var(--ctxm-text);
+  font-size: 12.5px;
+  line-height: 17px;
+}
+.dark .ctxm {
+  --ctxm-card: #141416;
+  --ctxm-line: #2a2a2e;
+  --ctxm-ink: #ededed;
+  --ctxm-text: #a1a1a6;
+  --ctxm-muted: #8b8b92;
+  --ctxm-soft: #232327;
+  --ctxm-hatch: #232327;
+  --ctxm-ok: #4ade80;
+  --ctxm-ok-bg: #17281d;
+  --ctxm-tight: #fbbf24;
+  --ctxm-tight-bg: #2a2112;
+  --ctxm-full: #f87171;
+  --ctxm-full-bg: #2b1818;
+  box-shadow: 0 0 0 1px var(--ctxm-line);
+}
+
+/* ---- tray: what this window belongs to ---------------------------- */
+.ctxm-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+}
+.ctxm-tray {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px 0 12px;
+  border-radius: 9px;
+  background: var(--ctxm-soft);
+  color: var(--ctxm-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+.ctxm-tray__caret {
+  color: var(--ctxm-muted);
+}
+.ctxm-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  min-width: 0;
+}
+.ctxm-trail__model {
+  color: var(--ctxm-ink);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ctxm-trail__icon {
+  flex: none;
+}
+.ctxm-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 23px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.ctxm-pill--counted {
+  background: var(--ctxm-ok-bg);
+  color: var(--ctxm-ok);
+}
+.ctxm-pill--counted i {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+}
+.ctxm-pill--busy {
+  background: var(--ctxm-soft);
+  color: var(--ctxm-text);
+}
+
+/* ---- the two readings -------------------------------------------- */
+.ctxm-stats {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.92fr);
+  gap: 6px 40px;
+  align-items: start;
+  margin-bottom: 13px;
+}
+.ctxm-stat {
+  min-width: 0;
+}
+.ctxm-stat__label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 21px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ctxm-text);
+}
+.ctxm-health {
+  padding: 1px 8px 2px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.ctxm-health--ok {
+  background: var(--ctxm-ok-bg);
+  color: var(--ctxm-ok);
+}
+.ctxm-health--tight {
+  background: var(--ctxm-tight-bg);
+  color: var(--ctxm-tight);
+}
+.ctxm-health--full {
+  background: var(--ctxm-full-bg);
+  color: var(--ctxm-full);
+}
+.ctxm-figure {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.ctxm-figure__value {
+  font-size: 31px;
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -0.022em;
+  color: var(--ctxm-ink);
+  font-variant-numeric: tabular-nums;
+}
+.ctxm-figure__unit {
+  font-size: 13px;
+  color: var(--ctxm-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctxm-stat__meta {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--ctxm-muted);
+}
+.ctxm-stat--cache .ctxm-cachebar {
+  margin-top: 9px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ctxm-soft);
+  overflow: hidden;
+}
+.ctxm-cachebar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ctxm-ok);
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ---- the map ------------------------------------------------------ */
+.ctxm-view {
+  position: relative;
+}
+.ctxm-area {
+  position: relative;
+  height: var(--ctxm-h, 440px);
+  border-radius: 10px;
+  border: 1px solid var(--ctxm-line);
+  overflow: hidden;
+}
+/* The list sits on top of the map rather than replacing it. Swapping the map
+   out and back left the re-inserted tiles laid out but unpainted until the
+   next frame that happened to invalidate — a blank map for half a second.
+   Hiding it instead means the tiles never leave the DOM. */
+.ctxm-area--off {
+  visibility: hidden;
+}
+.ctxm-tile {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 8px;
+  border: 1px solid var(--tile-line);
+  border-radius: 6px;
+  background: var(--tile-bg);
+  color: var(--tile-ink);
+  font: inherit;
+  overflow: hidden;
+  text-align: left;
+  cursor: pointer;
+  /* the map is alive: when the numbers change, the tiles travel to their new
+     rectangles instead of teleporting. One curve for all four edges keeps the
+     shape coherent while it moves. */
+  transition:
+    left 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    top 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 160ms ease;
+  animation: ctxm-tile-in 260ms ease-out;
+}
+@keyframes ctxm-tile-in {
+  from {
+    transform: scale(0.985);
+  }
+  to {
+    transform: none;
+  }
+}
+/* what the last compaction touched, seen from the "before" side */
+.ctxm-tile[data-mark="summarized"] {
+  border-style: dashed;
+}
+.ctxm-tile[data-mark="dropped"] {
+  opacity: 0.5;
+}
+.ctxm-tile__mark {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.5;
+}
+.ctxm-tile:hover {
+  box-shadow: inset 0 0 0 1px var(--tile-ink);
+}
+.ctxm-tile:focus-visible {
+  outline: 2px solid var(--tile-ink);
+  outline-offset: 1px;
+}
+.ctxm-tile__label {
+  display: block;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctxm-tile__meta {
+  display: block;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.62;
+  font-variant-numeric: tabular-nums;
+}
+/* a narrow column still gets a name: the category in one or two glyphs, with
+   the padding and the type pulled in so it fits rather than ellipsing away */
+.ctxm-tile[data-narrow] {
+  padding: 6px 5px;
+}
+.ctxm-tile[data-narrow] .ctxm-tile__label {
+  font-size: 11.5px;
+}
+/* a bar 20–30px tall still gets its name: the padding and the leading come in
+   so the line has somewhere to sit instead of being clipped by the radius */
+.ctxm-tile[data-tight] {
+  padding: 2px 5px;
+}
+.ctxm-tile[data-tight] .ctxm-tile__label {
+  font-size: 11.5px;
+  line-height: 14px;
+}
+/* the room the window has not spent: a hatch, so it reads as "empty" rather
+   than as one more category that happens to be grey */
+.ctxm-tile[data-kind="free"] {
+  background-image: repeating-linear-gradient(
+    135deg,
+    var(--ctxm-hatch) 0 1px,
+    transparent 1px 8px
+  );
+}
+
+/* ---- legend ------------------------------------------------------- */
+.ctxm-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 15px;
+  margin: 11px 0 0;
+  padding: 0 2px;
+  list-style: none;
+  font-size: 12px;
+}
+.ctxm-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ctxm-legend__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--tile-dot);
+  flex: none;
+}
+.ctxm-legend__label {
+  color: var(--ctxm-text);
+  white-space: nowrap;
+}
+.ctxm-legend__value {
+  color: var(--ctxm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- tray menu ---------------------------------------------------- */
+.ctxm-tray-wrap {
+  position: relative;
+}
+.ctxm-tray--menu {
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.ctxm-tray--menu:hover {
+  background: color-mix(in oklab, var(--ctxm-soft) 84%, var(--ctxm-ink) 6%);
+}
+.ctxm-tray--menu:focus-visible {
+  outline: 2px solid var(--ctxm-ink);
+  outline-offset: 2px;
+}
+.ctxm-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 236px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border-radius: 10px;
+  background: var(--ctxm-card);
+  box-shadow:
+    0 0 0 1px var(--ctxm-line),
+    0 14px 28px -10px rgb(0 0 0 / 0.22);
+  animation: ctxm-menu-in 140ms ease-out both;
+}
+@keyframes ctxm-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.ctxm-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ctxm-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.ctxm-menu button:hover,
+.ctxm-menu button[data-on] {
+  background: var(--ctxm-soft);
+}
+.ctxm-menu__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ctxm-menu__limit {
+  color: var(--ctxm-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ctxm-menu__check {
+  flex: none;
+}
+
+/* ---- footer: legend + view switch --------------------------------- */
+.ctxm-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 11px;
+}
+.ctxm-foot .ctxm-legend {
+  flex: 1;
+  margin: 0;
+}
+.ctxm-seg {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--ctxm-soft);
+}
+.ctxm-seg button {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--ctxm-muted);
+  cursor: pointer;
+}
+.ctxm-seg button[aria-pressed="true"] {
+  background: var(--ctxm-card);
+  color: var(--ctxm-ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+.ctxm-seg button:focus-visible {
+  outline: 2px solid var(--ctxm-ink);
+  outline-offset: 1px;
+}
+.ctxm-seg--icons button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  padding: 0;
+}
+
+/* ---- list view: the same numbers as rows -------------------------- */
+.ctxm-list-wrap {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--ctxm-line);
+  border-radius: 10px;
+  background: var(--ctxm-card);
+  overflow: hidden;
+}
+.ctxm-list {
+  height: 100%;
+  margin: 0;
+  padding: 4px 6px 4px 4px;
+  list-style: none;
+  overflow: auto;
+  /* No native scrollbar at all: it is a 17px slab in the platform's colours
+     with its own borders and arrows, and on a 10px-radius panel it reads as
+     something from another window. Hiding it (both the standard property and
+     the WebKit pseudo) leaves the rows the full width, and the thumb drawn by
+     `.ctxm-scroll` takes its place — same geometry, panel colours. */
+  scrollbar-width: none;
+}
+.ctxm-list::-webkit-scrollbar {
+  display: none;
+}
+/* the thumb: an overlay on the list's right edge, so it never takes width.
+   The lane is wider than the painted thumb (14px of hit area for a 6px bar) —
+   a 6px target is not something a pointer can land on. */
+.ctxm-scroll {
+  position: absolute;
+  top: 6px;
+  right: 0;
+  bottom: 6px;
+  width: 14px;
+  opacity: 0;
+  transition: opacity 220ms ease;
+  cursor: default;
+}
+.ctxm-scroll[data-show] {
+  opacity: 1;
+}
+.ctxm-scroll__thumb {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--ctxm-muted) 62%, transparent);
+  transition: background-color 160ms ease;
+}
+.ctxm-scroll:hover .ctxm-scroll__thumb,
+.ctxm-scroll[data-drag] .ctxm-scroll__thumb {
+  background: color-mix(in oklab, var(--ctxm-ink) 70%, transparent);
+}
+.ctxm-row {
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) auto 88px auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ctxm-text);
+  text-align: left;
+  cursor: pointer;
+}
+.ctxm-list li + li .ctxm-row {
+  box-shadow: inset 0 1px 0 var(--ctxm-line);
+}
+.ctxm-row:hover {
+  background: var(--ctxm-soft);
+}
+.ctxm-row:focus-visible {
+  outline: 2px solid var(--tile-ink);
+  outline-offset: -2px;
+}
+.ctxm-row[data-mark="summarized"] {
+  background: var(--ctxm-soft);
+}
+.ctxm-row[data-mark="dropped"] {
+  opacity: 0.5;
+}
+.ctxm-row__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--tile-dot);
+}
+.ctxm-row__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ctxm-ink);
+}
+.ctxm-row__kind {
+  font-size: 11.5px;
+  color: var(--ctxm-muted);
+}
+.ctxm-row__bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ctxm-soft);
+  overflow: hidden;
+}
+.ctxm-row__bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--tile-dot);
+  opacity: 0.75;
+}
+.ctxm-row__value {
+  text-align: right;
+  color: var(--ctxm-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- compaction note ---------------------------------------------- */
+.ctxm-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 9px;
+  font-size: 11.5px;
+  color: var(--ctxm-muted);
+}
+.ctxm-note__text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ctxm-note__icon {
+  flex: none;
+  opacity: 0.75;
+}
+
+/* ---- hover card --------------------------------------------------- */
+.ctxm-tip {
+  position: fixed;
+  z-index: 60;
+  width: 248px;
+  padding: 9px 10px 10px;
+  border-radius: 10px;
+  background: var(--ctxm-card);
+  color: var(--ctxm-text);
+  box-shadow:
+    0 0 0 1px var(--ctxm-line),
+    0 16px 34px -12px rgb(0 0 0 / 0.3);
+  pointer-events: none;
+  animation: ctxm-tip-in 120ms ease-out both;
+}
+@keyframes ctxm-tip-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.ctxm-tip__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ctxm-muted);
+}
+.ctxm-tip__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--tile-dot);
+  flex: none;
+}
+.ctxm-tip__kind {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ctxm-tip__pct {
+  font-variant-numeric: tabular-nums;
+}
+.ctxm-tip__label {
+  margin-top: 3px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ctxm-ink);
+  overflow-wrap: anywhere;
+}
+.ctxm-tip__tokens {
+  margin-top: 1px;
+  font-size: 12px;
+  color: var(--tile-ink);
+  font-variant-numeric: tabular-nums;
+}
+.ctxm-tip__detail {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ctxm-muted);
+}
+.ctxm-tip__items {
+  display: grid;
+  gap: 3px;
+  margin: 7px 0 0;
+  padding: 7px 0 0;
+  list-style: none;
+  border-top: 1px solid var(--ctxm-line);
+  font-size: 11.5px;
+}
+.ctxm-tip__items li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ctxm-tip__bullet {
+  flex: none;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--tile-dot);
+  opacity: 0.8;
+}
+.ctxm-tip__more {
+  color: var(--ctxm-muted);
+}
+
+/* ---- request dialog -----------------------------------------------
+   Portalled to the body, so it carries the panel's own class to inherit the
+   palette and the dark variables; only the frame is overridden here. */
+.ctxm.ctxm-dlg-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  border-radius: 0;
+  background: rgb(0 0 0 / 0.34);
+  box-shadow: none;
+  animation: ctxm-scrim-in 160ms ease-out both;
+}
+@keyframes ctxm-scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+.ctxm-dlg {
+  display: flex;
+  flex-direction: column;
+  width: min(880px, 100%);
+  max-height: min(760px, calc(100vh - 40px));
+  border-radius: 14px;
+  background: var(--ctxm-card);
+  color: var(--ctxm-text);
+  box-shadow:
+    0 0 0 1px var(--ctxm-line),
+    0 32px 70px -20px rgb(0 0 0 / 0.45);
+  overflow: hidden;
+  animation: ctxm-dlg-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes ctxm-dlg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+.ctxm-dlg__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 18px 13px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ctxm-ink);
+}
+.ctxm-dlg__dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--tile-dot);
+}
+.ctxm-dlg__kind {
+  flex: 1;
+  min-width: 0;
+}
+.ctxm-dlg__tokens {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ctxm-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ctxm-dlg__note {
+  padding: 0 18px 12px;
+  font-size: 12.5px;
+  line-height: 19px;
+  color: var(--ctxm-muted);
+}
+/* The body is the dialog's only scrolling region. Its native bar is hidden for
+   the same reason the list's is: a platform-coloured slab with its own arrows,
+   sitting inside a 14px-radius card. `.ctxm-scroll` draws the thumb instead,
+   over the body's right edge, so the rows never reflow when the content grows
+   past the fold. The wrapper exists because the thumb is absolutely positioned
+   against the scroll box, not against the text inside it. */
+.ctxm-dlg__scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.ctxm-dlg__body {
+  flex: 1;
+  min-height: 0;
+  /* room on the right for the thumb to sit in without covering the last
+     character of a wrapped line */
+  padding: 2px 26px 14px 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.ctxm-dlg__body::-webkit-scrollbar {
+  display: none;
+}
+/* the dialog's bar is always on: inside a modal there is no hover hint and no
+   affordance to discover, so the thumb is the only sign of more below.
+   It is inset from the panel's edge and taller on the lane than the list's
+   thumb, because this surface is 880px wide and a 6px hairline on it reads as
+   a rendering artefact rather than as a control. */
+.ctxm-dlg__scroll .ctxm-scroll {
+  top: 4px;
+  right: 5px;
+  bottom: 6px;
+  width: 16px;
+}
+.ctxm-dlg__scroll .ctxm-scroll__thumb {
+  left: 4px;
+  right: 4px;
+  background: color-mix(in oklab, var(--ctxm-muted) 72%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in oklab, var(--ctxm-ink) 8%, transparent);
+}
+.ctxm-dlg__scroll .ctxm-scroll:hover .ctxm-scroll__thumb,
+.ctxm-dlg__scroll .ctxm-scroll[data-drag] .ctxm-scroll__thumb {
+  background: color-mix(in oklab, var(--ctxm-ink) 62%, transparent);
+}
+/* a faint lane under the pointer, so the bar reads as something you can grab
+   rather than as a stripe painted on the panel */
+.ctxm-dlg__scroll .ctxm-scroll::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color 160ms ease;
+}
+.ctxm-dlg__scroll .ctxm-scroll:hover::before,
+.ctxm-dlg__scroll .ctxm-scroll[data-drag]::before {
+  background: color-mix(in oklab, var(--ctxm-ink) 6%, transparent);
+}
+.ctxm-dlg__empty {
+  margin: 0;
+  padding: 26px 0;
+  text-align: center;
+  color: var(--ctxm-muted);
+}
+.ctxm-dlg__foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 18px 13px;
+  border-top: 1px solid var(--ctxm-line);
+}
+.ctxm-dlg__reply {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--ctxm-muted);
+}
+.ctxm-dlg__close {
+  flex: none;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: #5b5bf0;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: filter 140ms ease;
+}
+.ctxm-dlg__close:hover {
+  filter: brightness(1.1);
+}
+.ctxm-dlg__close:focus-visible {
+  outline: 2px solid var(--tile-ink);
+  outline-offset: 2px;
+}
+
+/* one turn: a card, because a turn is the unit the reader navigates by */
+.ctxm-turn {
+  border: 1px solid var(--ctxm-line);
+  border-radius: 10px;
+  background: var(--ctxm-card);
+  overflow: hidden;
+}
+.ctxm-turn + .ctxm-turn {
+  margin-top: 10px;
+}
+.ctxm-turn__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ctxm-ink);
+  text-align: left;
+  cursor: pointer;
+}
+.ctxm-turn__head:hover {
+  background: var(--ctxm-soft);
+}
+.ctxm-turn__head:focus-visible {
+  outline: 2px solid var(--tile-ink);
+  outline-offset: -2px;
+}
+.ctxm-turn__caret {
+  flex: none;
+  color: var(--ctxm-muted);
+  transition: transform 160ms ease;
+}
+.ctxm-turn[data-open] .ctxm-turn__caret {
+  transform: rotate(90deg);
+}
+.ctxm-turn__label {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+.ctxm-turn__tokens {
+  flex: none;
+  font-size: 12px;
+  color: var(--ctxm-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ctxm-turn__body {
+  padding: 0 12px 12px;
+}
+
+/* one entry: who said it, then the text exactly as it was sent */
+.ctxm-entry + .ctxm-entry {
+  margin-top: 12px;
+}
+.ctxm-entry__who {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 18px;
+  font-size: 12px;
+  color: var(--ctxm-muted);
+}
+.ctxm-entry__role {
+  font-weight: 600;
+  color: var(--ctxm-ink);
+}
+.ctxm-entry__tool {
+  padding: 1px 6px 2px;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--tile-dot) 16%, transparent);
+  color: var(--tile-ink);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+.ctxm-entry__tokens {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.ctxm-entry__text {
+  margin: 5px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ctxm-soft);
+  color: var(--ctxm-ink);
+  /* the panel's own face, not a code face: this is the request as it was
+     written, and a monospace stack renders Chinese in a fallback that does not
+     match the text around it. Same size and leading as .ctxm-dlg__note. */
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 19px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* a chain of thought is not an answer: it is quieter than the text around it */
+.ctxm-entry[data-role="thinking"] .ctxm-entry__role {
+  color: var(--ctxm-muted);
+}
+.ctxm-entry[data-role="thinking"] .ctxm-entry__text {
+  color: var(--ctxm-text);
+  font-style: italic;
+}
+.ctxm-entry[data-role="result"] .ctxm-entry__text,
+.ctxm-entry[data-role="def"] .ctxm-entry__text {
+  color: var(--ctxm-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ctxm-dlg-scrim,
+  .ctxm-dlg {
+    animation: none;
+  }
+  .ctxm-turn__caret {
+    transition: none;
+  }
+}
+
+/* ---- kind palette: tint, rule, ink and dot ------------------------
+   Scoped to any element with data-kind inside the panel, so tiles, the legend
+   dots, the list rows and the hover card all read from one palette. */
+.ctxm [data-kind="system"] {
+  --tile-bg: #f5eefe;
+  --tile-line: #e7d8fb;
+  --tile-ink: #7c3aed;
+  --tile-dot: #a855f7;
+}
+.ctxm [data-kind="tools"] {
+  --tile-bg: #e6f6f8;
+  --tile-line: #c9e7ed;
+  --tile-ink: #0e7490;
+  --tile-dot: #0891b2;
+}
+.ctxm [data-kind="skills"] {
+  --tile-bg: #eef1f4;
+  --tile-line: #dde3ea;
+  --tile-ink: #475569;
+  --tile-dot: #64748b;
+}
+.ctxm [data-kind="memory"] {
+  --tile-bg: #fdf1e1;
+  --tile-line: #f6e1c4;
+  --tile-ink: #b45309;
+  --tile-dot: #f59e0b;
+}
+.ctxm [data-kind="file"] {
+  --tile-bg: #eaf6ee;
+  --tile-line: #d1e9d9;
+  --tile-ink: #15803d;
+  --tile-dot: #16a34a;
+}
+.ctxm [data-kind="result"] {
+  --tile-bg: #fdece2;
+  --tile-line: #f8d8c5;
+  --tile-ink: #c2410c;
+  --tile-dot: #ea580c;
+}
+.ctxm [data-kind="chat"] {
+  --tile-bg: #e9eefc;
+  --tile-line: #d4dffa;
+  --tile-ink: #1d4ed8;
+  --tile-dot: #2563eb;
+}
+.ctxm [data-kind="summary"] {
+  --tile-bg: #f3effa;
+  --tile-line: #e4dbf4;
+  --tile-ink: #6d28d9;
+  --tile-dot: #8b5cf6;
+}
+.ctxm [data-kind="free"] {
+  --tile-bg: transparent;
+  --tile-line: #e8e8eb;
+  --tile-ink: #9ca3af;
+  --tile-dot: #d4d4d8;
+}
+
+.dark .ctxm [data-kind="system"] {
+  --tile-bg: #221a34;
+  --tile-line: #33264c;
+  --tile-ink: #c4b5fd;
+}
+.dark .ctxm [data-kind="tools"] {
+  --tile-bg: #10282c;
+  --tile-line: #1b3c42;
+  --tile-ink: #67e8f9;
+}
+.dark .ctxm [data-kind="skills"] {
+  --tile-bg: #1e2329;
+  --tile-line: #2c343d;
+  --tile-ink: #cbd5e1;
+}
+.dark .ctxm [data-kind="memory"] {
+  --tile-bg: #2a2012;
+  --tile-line: #3e301b;
+  --tile-ink: #fcd34d;
+}
+.dark .ctxm [data-kind="file"] {
+  --tile-bg: #12251a;
+  --tile-line: #1e3a28;
+  --tile-ink: #86efac;
+}
+.dark .ctxm [data-kind="result"] {
+  --tile-bg: #2a1a12;
+  --tile-line: #3f281b;
+  --tile-ink: #fdba74;
+}
+.dark .ctxm [data-kind="chat"] {
+  --tile-bg: #161c33;
+  --tile-line: #232c4d;
+  --tile-ink: #93c5fd;
+}
+.dark .ctxm [data-kind="summary"] {
+  --tile-bg: #1f1a30;
+  --tile-line: #2e2647;
+  --tile-ink: #c4b5fd;
+}
+.dark .ctxm [data-kind="free"] {
+  --tile-bg: transparent;
+  --tile-line: #2f2f35;
+  --tile-ink: #71717a;
+  --tile-dot: #3f3f46;
+}
+
+/* Chinese sets no negative tracking anywhere in this panel */
+.ctxm[data-locale="zh"] :is(span, .ctxm-tile__label, .ctxm-figure__value) {
+  letter-spacing: normal;
+}
+
+@media (max-width: 640px) {
+  .ctxm-stats {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .ctxm-area {
+    height: 300px;
+  }
+  .ctxm-figure__value {
+    font-size: 26px;
+  }
+}
+
+/* motion is decoration here: the map's job is the numbers */
+@media (prefers-reduced-motion: reduce) {
+  .ctxm-tile {
+    animation: none;
+    transition: none;
+  }
+  .ctxm-menu,
+  .ctxm-tip {
+    animation: none;
+  }
+}
+

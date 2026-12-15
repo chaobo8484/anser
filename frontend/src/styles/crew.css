@@ -1,0 +1,2082 @@
+/* ---------- Agent Crew animations ---------- */
+
+/* Self-contained box model. This stylesheet ships without Tailwind, so the one
+   rule every component here silently depended on — `* { box-sizing: border-box }`
+   from Tailwind's preflight — is declared here instead, scoped to the crew's own
+   roots. Without it a padded box with an inline width (the details panel is
+   sized to the card's width minus 4) renders wider than the box it belongs to. */
+.usr-crew,
+.usr-crew *,
+.usr-crew *::before,
+.usr-crew *::after,
+.crew-panel,
+.crew-panel *,
+.crew-panel *::before,
+.crew-panel *::after {
+  box-sizing: border-box;
+}
+
+/* active agents shimmer their activity line — the affectui recipe: a 3-stop
+   ink gradient clipped to the text glyphs, bright band at 50% of a 260%-wide
+   background that slides right→left (background-position only, no layout) */
+.crew-act[data-live] {
+  background: linear-gradient(
+      90deg,
+      var(--ui-crd-muted, #6b6b6b) 0 35%,
+      #000 50%,
+      var(--ui-crd-muted, #6b6b6b) 65% 100%
+    )
+    100% 0 / 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: crew-shine 2s linear infinite;
+}
+@keyframes crew-shine {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+.dark .crew-act[data-live] {
+  /* dark re-declares the gradient: the band flips to a light sheen.
+     `background` is a shorthand and resets background-clip, so the text
+     clip has to be restated or the gradient paints as a solid bar. */
+  background: linear-gradient(90deg, #a1a1a6 0 35%, #ededed 50%, #a1a1a6 65% 100%)
+    100% 0 / 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  --ui-crd-strong: #ededed;
+  --ui-crd-muted: #a1a1a6;
+}
+
+/* cards rise in when the crew mounts or a project changes */
+@keyframes crew-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* details dialog opens: drop into place from 4px up, or rise when flipped above the card */
+@keyframes crew-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+@keyframes crew-pop-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* connector routes — archify's line language: one orthogonal polyline */
+/* per connection, 12px rounded corners, a 24px transparent hit rail   */
+/* ------------------------------------------------------------------ */
+.crew-routes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  /* the routes sit behind the cards: the tree is a positioning context, the
+     cards paint above with their own stacking order */
+  z-index: 0;
+  pointer-events: none;
+}
+/* only the invisible rail takes the pointer */
+.crew-routes .crew-route-hit {
+  pointer-events: stroke;
+}
+/* the ambient-flow overlay: above the cards so a comet is never clipped */
+.crew-flow {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  z-index: 2;
+  pointer-events: none;
+}
+.crew-route {
+  fill: none;
+  stroke: #83c7fe;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+  transition:
+    stroke 160ms ease,
+    stroke-width 160ms ease;
+}
+.dark .crew-route {
+  stroke: #0d548c;
+}
+/* the hit rail: invisible, 24px wide, pointer-events on the stroke only */
+.crew-route-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 24;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+/* hovering a rail lights its route — the only visible feedback */
+.crew-route[data-active] {
+  stroke: #4aa8f5;
+  stroke-width: 2.75;
+}
+.dark .crew-route[data-active] {
+  stroke: #4fb0fe;
+}
+
+.crew-rise {
+  animation: crew-rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+/* crew cards: fixed-height floor + one-line truncation, so wrapped text can
+   never change a card's height (overrides the Card primitive's unlayered css
+   with higher-specificity unlayered rules) */
+/* crew cards: the whole card is a click target — the title's stretched
+   ::after is anchored to the tray (.ui-crd) instead of the white card, so the
+   tray padding and the footer open the panel too */
+.crew-card.ui-crd {
+  --ui-crd-pad: 10px;
+  position: relative;
+}
+.crew-card .ui-crd__card {
+  min-height: 132px;
+  /* the wash/overlay layers anchor to the card surface; the stretched title
+     hit-area is deliberately anchored to the tray instead (see below), so
+     this element must NOT be a positioning context */
+  overflow: hidden;
+}
+.crew-card.ui-crd[data-interactive] .ui-crd__title :is(a, button)::after {
+  /* stretch over the entire tray, not just the white card */
+  position: absolute;
+  inset: 0;
+  border-radius: var(--ui-crd-radius);
+}
+/* the footer sits on the tray: its blank area belongs to the card's hit
+   area, while its own interactive chips stay clickable above it */
+.crew-card.ui-crd[data-interactive] .ui-crd__foot {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+.crew-card.ui-crd[data-interactive] .ui-crd__foot :is(a, button, [role="button"], [tabindex]) {
+  pointer-events: auto;
+}
+.crew-card .ui-crd__title,
+.crew-card .ui-crd__desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crew-card .ui-crd__foot {
+  flex-wrap: nowrap;
+}
+
+/* Ambient halo for the two states that put a person in the loop ------------
+   A card that is waiting on the user, or one that failed, carries the same kind
+   of glow the handoff paints when its comet lands — held still, in its status
+   colour. It rides on a pseudo-element because Tailwind's ring already owns the
+   card's box-shadow.
+
+   It is deliberately NOT animated, and a running agent over 80% context does not
+   get one: blinking belongs to the bar that measures the pressure, and a halo
+   means "someone has to act", not "something is filling up". */
+.crew-card[data-attn]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  /* the tray's own radius, so the glow hugs the card instead of squaring it */
+  border-radius: inherit;
+  pointer-events: none;
+  /* one tight edge light plus one soft spill — a single wide shadow on a light
+     surface reads as a smudge rather than as a glow */
+  box-shadow:
+    0 0 0 1px rgb(var(--crew-halo) / 0.18),
+    0 0 22px 1px rgb(var(--crew-halo) / 0.55);
+}
+
+/* Context pressure glow ------------------------------------------------
+   When the context window is filling, the bar lights up — but only the part
+   that has actually been spent. The track is two elements for this reason: the
+   rail clips the fill (rounded ends, no spill), and the glow sits outside that
+   clip so it can spread past the bar's edge. A glow painted inside an
+   `overflow: hidden` box is cut off at the border and reads as a coloured
+   stripe, which is why it could never work on the track itself.
+
+   The glow's width tracks the fill's, on the same linear curve, so the light
+   advances with the fill instead of chasing it — and an empty window has no
+   light at all, which is right: there is nothing to warn about yet. */
+.crew-ctx-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+.crew-ctx-track {
+  position: relative;
+  flex: 1;
+  height: 3px;
+  /* the unspent rail: the bar's own background, behind everything */
+  background: #f5f5f5;
+  border-radius: 2px;
+}
+.dark .crew-ctx-track {
+  background: #2a2a2e;
+}
+.crew-ctx-rail {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+/* amber while the window is tight, red when it is critical — the same two tones
+   the fill uses, so the light never disagrees with the bar it surrounds */
+.crew-ctx-track[data-tone] {
+  --ctx-glow: 245 158 11;
+}
+.crew-ctx-track[data-tone="danger"] {
+  --ctx-glow: 239 68 68;
+}
+.crew-ctx-glow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 2px;
+  pointer-events: none;
+  /* same distance-scaled duration and curve as the fill, so the light arrives
+     with the bar instead of lagging behind it */
+  transition: width var(--ctx-step, 420ms) cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: width;
+}
+.crew-ctx-track[data-steady] .crew-ctx-glow {
+  transition: width 500ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+/* the light itself: a halo hugging the spent stretch, breathing on the same
+   2.8s the rest of the card uses. The inner layer keeps the bar's own edge lit;
+   the outer spread is what makes it read as light rather than as a second bar. */
+.crew-ctx-glow::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  animation: crew-ctx-breathe 2.8s ease-in-out infinite;
+}
+@keyframes crew-ctx-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 0 rgb(var(--ctx-glow) / 0.12),
+      0 0 4px 0 rgb(var(--ctx-glow) / 0.3);
+  }
+  50% {
+    box-shadow:
+      0 0 1px 0 rgb(var(--ctx-glow) / 0.42),
+      0 0 10px 1px rgb(var(--ctx-glow) / 0.8);
+  }
+}
+/* Compaction in progress ---------------------------------------------------
+   For the second or two a summary takes, the bar is not a measurement: the
+   figure it would show is already history. The fill leaves its pressure colour
+   for neutral grey and the breathing glow stops (nothing here needs a person),
+   but the bar stays full — the drop comes afterwards, as its own event. A slow
+   sheen crosses the track so "grey and still" reads as work rather than as a
+   stalled bar. */
+.crew-ctx-track[data-compacting] {
+  background: rgb(0 0 0 / 0.055);
+}
+.dark .usr-crew .crew-ctx-track[data-compacting] {
+  background: rgb(255 255 255 / 0.09);
+}
+.crew-ctx-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(255 255 255 / 0.65) 50%,
+    transparent 100%
+  );
+  animation: crew-ctx-sheen 1.4s ease-in-out infinite;
+}
+@keyframes crew-ctx-sheen {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+/* the readout itself, quietly breathing while it waits for the summary */
+.crew-ctx-compacting {
+  animation: crew-ctx-compacting 1.7s ease-in-out infinite;
+}
+@keyframes crew-ctx-compacting {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crew-ctx-sheen {
+    animation: none;
+    opacity: 0.3;
+  }
+  .crew-ctx-compacting {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+/* The fill: a running window does not grow smoothly — a tool result lands and
+   it jumps a few percent, then sits still while the model reads.
+
+   Two things make that step feel like motion instead of a glitch:
+
+   - the duration follows the distance (`--ctx-step`, set per render in the
+     component), so a 0.5% nudge and a 7% jump both take as long as the eye needs
+     to follow them. One fixed duration made small steps snap and big ones lurch;
+   - the curve is an expo-out: it leaves quickly and settles slowly, which reads
+     as a value arriving rather than as a shape being dragged.
+
+   `will-change` keeps the layer alive between the steps that are seconds apart —
+   without it the first frame of each jump had to re-raster the bar. */
+.crew-ctx-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 2px;
+  opacity: 0.8;
+  transform-origin: left center;
+  transition:
+    transform var(--ctx-step, 420ms) cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 300ms ease;
+  will-change: transform;
+}
+/* a window that is not climbing (a finished run, or one paused) has no beat to
+   keep up with, so a value that does change — a resume, a manual edit — glides
+   instead of sweeping */
+.crew-ctx-fill[data-steady] {
+  transition:
+    transform 500ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 300ms ease;
+}
+
+/* Context compaction ------------------------------------------------------
+   When a run gives its history back, the bar does not simply shrink: it retracts
+   from where it actually was, in one longer eased move, with a brief lift in
+   brightness as the excess burns off. That is what makes the reset read as an
+   event. The fill element is re-keyed on `compactedAt`, so the remount replays
+   this without a timer to clear a flag afterwards. */
+@keyframes crew-ctx-retract {
+  from {
+    transform: scaleX(var(--ctx-from, 1));
+    filter: brightness(1.25);
+  }
+  to {
+    transform: scaleX(var(--ctx-to, 1));
+    filter: brightness(1);
+  }
+}
+.crew-ctx-retract {
+  /* a full third of a second longer than the growth step, and eased so the
+     movement is legible instead of a snap: the bar leaves the top and settles */
+  animation: crew-ctx-retract 800ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+/* the discarded stretch: the part of the bar that compaction threw away stays
+   lit for a moment behind the fill, then dissolves. It is what makes the drop
+   read as "history was summarised", not as a number that changed. */
+.crew-ctx-ghost {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: inherit;
+  background: rgb(var(--ctx-ghost, 1 144 254) / 0.45);
+  pointer-events: none;
+  animation: crew-ctx-ghost 800ms ease-out both;
+}
+@keyframes crew-ctx-ghost {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crew-ctx-retract,
+  .crew-ctx-ghost {
+    animation-duration: 1ms;
+  }
+  /* the light stays, it just stops breathing: a still halo is the warning, the
+     pulse is only emphasis */
+  .crew-ctx-glow::before {
+    animation: none;
+    box-shadow:
+      0 0 0 1px rgb(var(--ctx-glow) / 0.25),
+      0 0 9px 0 rgb(var(--ctx-glow) / 0.45);
+  }
+  .crew-ctx-glow {
+    transition: none;
+  }
+}
+
+/* The readout beside the bar. Two spans share one cell: a hidden sizer that is
+   always the width of the longest possible string, and the live value
+   right-aligned on top of it. Without the sizer the bar beside it shortened the
+   moment the number gained a digit (74k → 100k is one extra character, and a
+   flex row pays for it out of the track) — a visible snap every time the window
+   crossed a hundred. The compacting line is measured in the same cell, so
+   swapping to it does not resize the row either. */
+.crew-ctx-readout {
+  position: relative;
+  flex: none;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+  color: #a1a1aa;
+  transition: color 300ms ease;
+}
+.dark .crew-ctx-readout {
+  color: #71717a;
+}
+.crew-ctx-readout[data-critical] {
+  color: inherit;
+}
+.crew-ctx-sizer {
+  display: grid;
+  visibility: hidden;
+}
+.crew-ctx-sizer > span {
+  grid-area: 1 / 1;
+}
+.crew-ctx-live {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  white-space: nowrap;
+}
+.crew-dialog {
+  /* the panel grows from the edge it hangs off (top edge when below the
+     card, bottom edge when flipped up) - modals-center does not apply here */
+  transform-origin: top;
+  animation: crew-pop 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.crew-dialog[data-up] {
+  transform-origin: bottom;
+  animation-name: crew-pop-up;
+}
+/* touch screens get taller panel controls */
+@media (hover: none) and (pointer: coarse) {
+  .crew-panel .crew-btn,
+  .crew-panel input {
+    height: 36px;
+  }
+}
+
+/* ---- the activity line and the bar under it ----------------------- */
+/* one line, always: a wrapped activity string would change the card's height,
+   and every card in a row is supposed to be the same height */
+.crew-act-row {
+  height: 16px;
+  overflow: hidden;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ui-crd-muted);
+}
+.crew-act {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crew-ctx-slot {
+  margin-top: 6px;
+}
+/* reduced motion: keep opacity/color cues, drop movement and loops */
+@media (prefers-reduced-motion: reduce) {
+  .crew-act[data-live] {
+    animation: none;
+    background: none;
+    -webkit-text-fill-color: currentColor;
+  }
+  .crew-rise {
+    animation: crew-rise-still 0.3s ease-out both;
+  }
+  .crew-dialog {
+    animation: crew-pop-still 0.15s ease-out both;
+  }
+}
+@keyframes crew-rise-still {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes crew-pop-still {
+  from {
+    opacity: 0;
+  }
+}
+
+
+/* A brand mark in the header sits where the agent's pixel tile would, so it
+   wears the same tile — the Avatar's agent face, to the pixel: a 32px rounded
+   square (radius 30% of the side), a white-to-#f7f7f8 gradient, and a 1px inset
+   hairline drawn on ::after (the Avatar does it that way so a loaded picture
+   gets the same edge; matching the technique keeps the two tiles identical
+   instead of merely similar). Without the tile the mark reads as a loose glyph
+   floating beside the name, and the two kinds of card stop looking like one
+   component.
+
+   `ui-crd__icon` centres its child and caps direct svg children at 16px, which
+   would shrink the mark — so the mark is wrapped and the cap is lifted for this
+   one case. The mark is inset so a full-bleed logo does not touch the edge. */
+.crew-mark {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9.6px;
+  background: linear-gradient(#ffffff, #f7f7f8);
+}
+.crew-mark::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
+  pointer-events: none;
+}
+.dark .crew-mark {
+  background: linear-gradient(#222226, #1b1b1e);
+}
+.dark .crew-mark::after {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+.crew-mark > svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+
+/* ------------------------------------------------------------------ */
+/* panel chips — the model and tool pills under a card's text          */
+/* Measured against the card's own type scale: 20px tall (not 24), the */
+/* label at 11.5/15 so it sits with the meta lines, a 12px glyph well, */
+/* and an 8px left inset that balances the 8px right one.              */
+/* ------------------------------------------------------------------ */
+.crew-chip {
+  display: inline-flex;
+  max-width: 100%;
+  height: 20px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  background: #f7f7f7;
+  color: #6b6b6b;
+  font-size: 11.5px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+.dark .crew-chip {
+  background: #2a2a2e;
+  color: #a1a1a6;
+}
+.crew-chip__glyph {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  color: #5f5f66;
+}
+/* A real brand mark carries its own colour and shape — a tile behind it would
+   read as a second, grey logo. The tile is only for the letter fallback. */
+.crew-chip__glyph:has(> svg) {
+  border-radius: 0;
+  background: none;
+}
+/* the letter fallback for a model with no known brand */
+.crew-chip__glyph--letter {
+  background: #e4e4e6;
+}
+.dark .crew-chip__glyph {
+  color: #c2c2c8;
+}
+.dark .crew-chip__glyph--letter {
+  background: #3d3d43;
+}
+/* tool marks are already glyphs (eslint/shell letters) — no tile behind them */
+.crew-chip__glyph--tool {
+  background: none;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #8a8a8a;
+}
+.dark .crew-chip__glyph--tool {
+  background: none;
+  color: #9b9ba2;
+}
+.crew-chip__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- the call in flight ------------------------------------------------
+   A chip row that never changes is a configuration list; the same row with one
+   chip marked is a report of what the agent is doing. The marked chip gets the
+   crew's accent as a hairline and a full-strength label, and its mark breathes
+   on the same 1.6s the working dot uses — so "calling this now" reads at the
+   same tempo as "working". Idle chips keep their muted ink. */
+.crew-chip {
+  transition:
+    box-shadow 180ms ease,
+    color 180ms ease;
+}
+.crew-chip[data-active] {
+  color: var(--ui-crd-ink, #171717);
+  box-shadow: inset 0 0 0 1px rgb(1 144 254 / 0.45);
+}
+.dark .crew-chip[data-active] {
+  color: #ededed;
+  box-shadow: inset 0 0 0 1px rgb(1 144 254 / 0.55);
+}
+/* The ring alone marks the call in flight — on the chip and on the tray tile
+   alike. The mark used to breathe too, which read as a flickering logo rather
+   than as state: a logo that pulses is indistinguishable from one that failed
+   to load. Motion on this card belongs to the context bar. */
+.crew-tiles {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+/* the row overlaps itself by 5px: each tile tucks under the one to its left */
+.crew-tiles > .crew-tile + .crew-tile {
+  margin-left: -5px;
+}
+.crew-tiles__more {
+  margin-left: 6px;
+  font-size: 11.5px;
+  color: #a1a1aa;
+}
+.dark .crew-tiles__more {
+  color: #71717a;
+}
+
+/* the tray tile: the same state, without the label to carry it. Stacking is set
+   inline (the first tile on top, the rightmost underneath) so it follows the
+   sort order rather than fighting it.
+
+   No animation is declared here on purpose. The entrance and the swap between
+   slots are driven from ToolTiles with the Web Animations API, because the row
+   reorders on every beat of the run and Chrome replays a CSS animation on any
+   node React moves in the DOM — which is exactly what made the marks flicker.
+   The ring alone marks the call in flight. */
+.crew-tile {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  background: #fff;
+  color: #71717a;
+  font-size: 9px;
+  box-shadow:
+    0 0 0 1px var(--ui-crd-line, #ececec),
+    0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.dark .crew-tile {
+  background: #27272a;
+  color: #a1a1aa;
+  box-shadow: 0 0 0 1px var(--ui-crd-line, #2a2a2e);
+}
+.crew-tile[data-compact] {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 8px;
+}
+.crew-tile[data-active] {
+  box-shadow:
+    0 0 0 1px rgb(1 144 254 / 0.6),
+    0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+/* ------------------------------------------------------------------ */
+/* Project switcher - the crew's title, doubling as a project menu.    */
+/*                                                                    */
+/* The control itself is Arc's MorphSelect: the trigger grows into    */
+/* the options surface, the highlight glides, and the chosen label    */
+/* lifts out of the list into the trigger. The local skin below is    */
+/* only geometry and the count chips; motion, layout and keyboard all */
+/* live in the component.                                             */
+/* ------------------------------------------------------------------ */
+
+/* MorphSelect measures its trigger from a hidden copy and grows the
+   surface from that number. `max-width: 100%` keeps a long project name
+   from pushing the header wider than its column. */
+.crew-switch {
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* The trigger reads as the crew's title, so the type is the card-title
+   scale rather than the component's default control size. */
+.crew-switch [class*='_trigger_'] {
+  gap: 7px;
+  /* Arc reserves 36px on the right for the chevron. The counts ride inside
+     that run, and the chevron is 16px wide sitting at right: 12px — so it
+     occupies the last 28px. 32px leaves 4px of air after the last count
+     instead of letting the two overlap (measured: counts ended at 375 while
+     the chevron started at 373). */
+  padding: 0 32px 0 13px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.006em;
+}
+
+/* The label keeps its natural width. The component's hidden measure copy and
+   the real label can differ by a pixel, and `text-overflow: ellipsis` treats
+   that pixel as an overflow — "web-shop" rendered as "web-sh…" while 60px of
+   pill sat empty to its right. `max-content` removes the squeeze; the pill's
+   own `max-width: 100%` still stops a long name from widening the header. */
+.crew-switch [class*='_valueText_'] {
+  min-width: max-content;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+/* The chevron is the component's own, already rotating on open; only its
+   ink is toned down so it stays a hint beside the title. */
+.crew-switch [class*='_chevron_'] {
+  color: #a3a3aa;
+}
+
+.dark .crew-switch [class*='_chevron_'] {
+  color: #7c7c85;
+}
+
+/* Same focus treatment as the settings page. The component focuses its own
+   trigger when the list opens, so the browser paints a thick black ring around
+   a pill that is already visibly open — the ring says nothing and clashes with
+   the soft 1px hairline the rest of the crew uses. Suppressed while open; a
+   keyboard Tab still gets an accent ring. */
+.crew-switch [class*='_root_'][data-open] [class*='_trigger_'] {
+  outline: none;
+}
+
+.crew-switch [class*='_trigger_']:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.crew-switch [class*='_trigger_']:focus-visible {
+  outline: 2px solid rgba(0, 96, 226, 0.7);
+  outline-offset: 2px;
+}
+
+/* The open surface keeps the list's own radius, but the rows inside are
+   tightened: the component defaults to 16px rows, which at a 244px panel
+   leaves only three projects visible before it scrolls. */
+.crew-switch [class*='_option_'],
+.crew-switch [class*='_highlight_'] {
+  border-radius: 8px;
+}
+
+.crew-switch [class*='_option_'] {
+  min-height: 32px;
+  padding: 0 8px;
+}
+
+.crew-switch [class*='_listFace_'] {
+  padding: 0 4px 4px;
+}
+
+.crew-switch [class*='_scroll_'] {
+  padding-top: 4px;
+}
+
+/* Counts ride beside the name as quiet meta, not as second titles.
+   They are rendered through the option's `meta` slot, so the same node
+   serves the trigger, the closed copy and every row in the list. */
+.crew-switch__counts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: #9a9aa0;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 15px;
+  /* the number is a count, not prose: keep the digits on one grid */
+  font-variant-numeric: tabular-nums;
+}
+.crew-switch__count {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.crew-switch__count--warn {
+  color: #b4730a;
+}
+/* a failed count is an incident, not a status: it keeps the danger ink */
+.crew-switch__count--bad {
+  color: #c4320a;
+}
+/* Done is the quietest tone: a past fact, not a request for attention.
+   It stays grey-green rather than taking the working tone's full saturation,
+   so a finished crew does not compete with one that is actually running. */
+.crew-switch__count--done {
+  color: #6b7f74;
+}
+.dark .crew-switch__count {
+  color: #86868e;
+}
+.dark .crew-switch__count--warn {
+  color: #e0a44e;
+}
+.dark .crew-switch__count--bad {
+  color: #f87868;
+}
+.dark .crew-switch__count--done {
+  color: #8a9c92;
+}
+.crew-switch__dot {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 50%;
+}
+
+/* ------------------------------------------------------------------ */
+/* status lights                                                      */
+/* ------------------------------------------------------------------ */
+/* The 5px dot beside each count, in the tone's own hue with a soft halo,
+   so it reads as a lit indicator rather than as a bullet.
+ 
+   The halo is static. These counts change when the crew changes, and a row
+   of lights breathing in three colours would compete with the context bar,
+   which is the only thing on this surface allowed to move. */
+.crew-switch__dot[data-tone="ok"] {
+  background: #10b981;
+  box-shadow:
+    0 0 0 1.5px rgb(16 185 129 / 0.14),
+    0 0 4px rgb(16 185 129 / 0.55);
+}
+.crew-switch__dot[data-tone="warn"] {
+  background: #f59e0b;
+  box-shadow:
+    0 0 0 1.5px rgb(245 158 11 / 0.14),
+    0 0 4px rgb(245 158 11 / 0.55);
+}
+.crew-switch__dot[data-tone="bad"] {
+  background: #ef4444;
+  box-shadow:
+    0 0 0 1.5px rgb(239 68 68 / 0.14),
+    0 0 4px rgb(239 68 68 / 0.55);
+}
+/* Done gets the same 5px dot but no glow: the halo is what makes the other
+   three read as *live* indicators. A finished crew is not lit — it is just
+   counted — so the dot stays a flat, desaturated mark. */
+.crew-switch__dot[data-tone="done"] {
+  background: #8fa89b;
+}
+/* on the dark tray the same hues need more light to read as lit at 5px */
+.dark .crew-switch__dot[data-tone="ok"] {
+  background: #34d399;
+  box-shadow:
+    0 0 0 1.5px rgb(52 211 153 / 0.16),
+    0 0 5px rgb(52 211 153 / 0.6);
+}
+.dark .crew-switch__dot[data-tone="warn"] {
+  background: #fbbf24;
+  box-shadow:
+    0 0 0 1.5px rgb(251 191 36 / 0.16),
+    0 0 5px rgb(251 191 36 / 0.6);
+}
+.dark .crew-switch__dot[data-tone="bad"] {
+  background: #f87171;
+  box-shadow:
+    0 0 0 1.5px rgb(248 113 113 / 0.16),
+    0 0 5px rgb(248 113 113 / 0.6);
+}
+.dark .crew-switch__dot[data-tone="done"] {
+  background: #7d9187;
+}
+
+/* The handoff note at the foot of the white card. It is a footnote, not a
+   divided-off section: a soft filled plate with its own radius reads as one
+   contained object, where a hairline across the card just drew a seam.
+   3px block padding keeps the plate at 21px — the same height as the tool
+   chips — so a failed card (error line + note) still fits the 132px floor
+   instead of growing 3px taller than its row.
+   The fill is the tray gray (#f0f0f0), so the plate reads as a piece of the
+   card's own chrome sitting inside the white surface rather than a second,
+   separately-tinted object. */
+.crew-handoff {
+  margin-top: auto;
+  min-width: 0;
+  padding: 3px 7px;
+  border-radius: 8px;
+  background: #f0f0f0;
+  /* The plate is one element whose contents change as the run moves between
+     states, so its tint interpolates instead of snapping. `background` is the
+     only thing transitioned: padding and radius are constant, and transitioning
+     layout here would make the card breathe every time a note changed. */
+  transition: background-color 220ms ease;
+  /* A failure note wraps to two lines (see the clamp below), so the plate can no
+     longer assume the 21px single-line height. `min-height` keeps the one-line
+     case at exactly 21px — the height the card's 132px floor was measured
+     against — while letting a wrapped note grow instead of clipping it. */
+  min-height: 21px;
+}
+.dark .crew-handoff {
+  /* dark surfaces invert the relationship: the plate has to be a step LIGHTER
+     than the card (#19191b), or it disappears into it */
+  background: #2c2c31;
+}
+/* two plates can stack (a run that was handed off AND is now waiting on you);
+   the second one keeps a 4px gap so they read as separate notes */
+.crew-handoff + .crew-handoff {
+  margin-top: 4px;
+}
+/* an approval is the one footnote that is asking for the user, so its plate
+   carries the warning tint instead of the neutral one */
+.crew-handoff--ask {
+  background: #fff3e4;
+}
+.dark .crew-handoff--ask {
+  background: #3a2a16;
+}
+/* a failure wears the same plate in its own tint: the note at the foot of the
+   card is where a run says what happened, and a failed run's answer is not a
+   different kind of object from a waiting run's. */
+.crew-handoff--error {
+  background: #fdecea;
+}
+.dark .crew-handoff--error {
+  background: #3a1d18;
+}
+/* the reason gets one line, like the approval note above it: a plate at
+   the foot of a card is a headline, not a log. The full text stays in the
+   `title` attribute, so the part that does not fit is still one hover away.
+
+   A failure is the one note that earns a second line. `npm run build: TS2322
+   —— 类型 number 无法赋值给类型 Side` is not a headline: truncating it to
+   "...类..." hides the actual cause, and the card has the room — the body's
+   content ends at 87px and the plate starts at 128px. The clamp keeps it from
+   turning into a log: two lines, then an ellipsis. */
+.crew-handoff--error .crew-note__text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  /* the clamp needs a line height it can count in; the note's own 15px is
+     inherited, this only pins the box the clamp measures */
+  line-height: 15px;
+}
+.crew-handoff > span {
+  display: flex;
+  min-width: 0;
+}
+
+/* ---- the swap between notes --------------------------------------
+   The plate's contents are re-keyed when the message changes, so this span is a
+   fresh element each time and its animation replays. The motion is deliberately
+   small and downward-free: 3px up with a fade, 200ms, the same curve the rest of
+   the crew uses. A note is a replacement, not an arrival — a slide or a pop
+   would read as new information being pushed onto the card, when what actually
+   happened is that the previous note no longer applies.
+
+   `flex: 1` matters: as `0 1 auto` this span shrank to its content, so the note
+   inside it stopped 15px short of the plate's inner edge and its text was
+   ellipsised while there was still room to draw. Two notes of the same length
+   could truncate at different points depending on how wide their text happened
+   to measure. Taking the full width makes the available space the plate's, not
+   the string's. */
+.crew-handoff__swap {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  animation: crew-handoff-swap 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes crew-handoff-swap {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crew-handoff {
+    transition: none;
+  }
+  /* the swap still has to happen, so it is shortened rather than removed */
+  .crew-handoff__swap {
+    animation-duration: 1ms;
+  }
+}
+
+/* ---- the note itself: glyph · label · text ------------------------ */
+.crew-note {
+  display: flex;
+  /* Fill the swap span. `flex: 0 1 auto` let the row shrink to its own text, so
+     the available width was whatever the string measured rather than whatever
+     the plate could offer — a long note then ellipsised 15px early. */
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: #8a8a8a;
+}
+.dark .crew-note {
+  color: #8b8b92;
+}
+.crew-note[data-compact] {
+  gap: 4px;
+  font-size: 10px;
+}
+.crew-note__glyph {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+.crew-note[data-compact] .crew-note__glyph {
+  width: 8px;
+  height: 8px;
+}
+.crew-note__from {
+  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: #4b4b4b;
+}
+.dark .crew-note__from {
+  color: #c8c8cc;
+}
+/* a compact note lets its source truncate; a full one keeps it whole */
+.crew-note[data-compact] .crew-note__from {
+  flex: 0 1 auto;
+}
+.crew-note__to {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: #4b4b4b;
+}
+.dark .crew-note__to {
+  color: #c8c8cc;
+}
+.crew-note__text {
+  /* Takes the space the glyph leaves behind, so truncation happens at the
+     plate's edge rather than wherever the text happens to measure. */
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* the approval reads as an open question, the failure as an incident */
+.crew-note--ask {
+  color: #b25e00;
+}
+.dark .crew-note--ask {
+  color: #e8a04c;
+}
+.crew-note--error {
+  align-items: flex-start;
+  gap: 4px;
+  color: #c4320a;
+}
+.dark .crew-note--error {
+  color: #f87868;
+}
+/* The alert glyph rides the FIRST line of the reason, not the middle of the
+   block. `align-items: flex-start` alone put it at the top of the two-line box,
+   which read as too high; this nudges it down to the cap height of line one.
+   (11px glyph in a 15px line: (15 − 11) / 2 = 2px.) */
+.crew-note--error .crew-note__glyph {
+  margin-top: 2px;
+}
+
+/* ------------------------------------------------------------------ */
+/* The details panel                                                  */
+/*                                                                    */
+/* Measured from the reference: 12px radius, 12px padding, 12.5/17    */
+/* type at -0.006em, a 1px ring plus a 16px drop shadow, and a 2px    */
+/* gap between the rows of its grid.                                  */
+/* ------------------------------------------------------------------ */
+.crew-panel {
+  /* the width is set inline to the card's width minus 4, so the 12px padding
+     has to sit inside it (see the self-contained box model at the top) */
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: #fff;
+  font-size: 12.5px;
+  line-height: 17px;
+  letter-spacing: -0.006em;
+  color: #6b6b6b;
+  box-shadow:
+    0 0 0 1px var(--ui-crd-line, #ececec),
+    0 16px 32px -12px rgba(0, 0, 0, 0.2);
+}
+.dark .crew-panel {
+  background: #19191b;
+  color: #a1a1a6;
+  box-shadow:
+    0 0 0 1px var(--ui-crd-line, #2a2a2e),
+    0 16px 32px -12px rgba(0, 0, 0, 0.6);
+}
+
+.crew-panel__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.crew-panel__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 17px;
+  color: #171717;
+}
+.dark .crew-panel__name {
+  color: #ededed;
+}
+.crew-panel__close {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: -2px -3px -2px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #8a8a8a;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+.crew-panel__close:hover {
+  background: #f5f5f5;
+  color: #171717;
+}
+.dark .crew-panel__close:hover {
+  background: #26262a;
+  color: #ededed;
+}
+.crew-panel__close:focus-visible {
+  outline: 2px solid rgba(0, 96, 226, 0.7);
+  outline-offset: 2px;
+}
+.dark .crew-panel__close:focus-visible {
+  outline-color: rgba(77, 141, 255, 0.8);
+}
+.crew-panel__close-glyph {
+  width: 12px;
+  height: 12px;
+}
+.crew-panel__task {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  margin: 0;
+  color: #6b6b6b;
+  overflow-wrap: anywhere;
+}
+.dark .crew-panel__task {
+  color: #a1a1a6;
+}
+
+/* a failure inside the panel reads as an incident, not as body text */
+.crew-panel__error {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #fdecea;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: #c4320a;
+  overflow-wrap: anywhere;
+}
+.dark .crew-panel__error {
+  background: #3a1d18;
+  color: #f87868;
+}
+
+.crew-panel__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+/* the approval block: the request, then the lines that make it an informed click */
+.crew-panel__ask {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #fff1e0;
+}
+.dark .crew-panel__ask {
+  background: #332715;
+}
+.crew-panel__ask-summary {
+  margin: 0;
+  font-weight: 500;
+  line-height: 16px;
+  color: #b25e00;
+}
+.dark .crew-panel__ask-summary {
+  color: #e8a04c;
+}
+.crew-panel__ask-list {
+  display: grid;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.crew-panel__ask-list > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 15px;
+  color: #8a5a1e;
+  overflow-wrap: anywhere;
+}
+.dark .crew-panel__ask-list > li {
+  color: #c99a55;
+}
+.crew-panel__ask-bullet {
+  flex: none;
+  opacity: 0.6;
+}
+
+/* the usage band: hairlines above and below, one value per column */
+.crew-panel__stats {
+  display: grid;
+  gap: 8px;
+  margin-block: -1px;
+  padding-block: 8px;
+  border-block: 1px solid #ececec;
+}
+.dark .crew-panel__stats {
+  border-block-color: #2a2a2e;
+}
+.crew-panel__stat {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.crew-panel__stat-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 14px;
+  color: #8a8a8a;
+}
+.dark .crew-panel__stat-label {
+  color: #8b8b92;
+}
+.crew-panel__stat-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+  color: #171717;
+}
+.dark .crew-panel__stat-value {
+  color: #ededed;
+}
+
+/* the handoff / dispatch lines: arrow, then the note */
+.crew-panel__line {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 0;
+  color: #8a8a8a;
+  overflow-wrap: anywhere;
+}
+.dark .crew-panel__line {
+  color: #8b8b92;
+}
+.crew-panel__line > span {
+  min-width: 0;
+}
+.crew-panel__line b {
+  font-weight: 500;
+  color: #6b6b6b;
+}
+.dark .crew-panel__line b {
+  color: #a1a1a6;
+}
+.crew-panel__line-glyph {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  margin-top: 3px;
+}
+
+/* steering: equal-fill buttons on one row, dimmed while an action is in flight */
+.crew-panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+  transition: opacity 140ms ease;
+}
+.crew-panel__actions[data-pending] {
+  pointer-events: none;
+  opacity: 0.6;
+}
+
+/* the message composer */
+.crew-panel__composer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 2px;
+}
+.crew-panel__input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: #fff;
+  font: inherit;
+  font-size: 12px;
+  color: #171717;
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--ui-crd-line, #ececec);
+  transition: box-shadow 140ms ease;
+}
+.crew-panel__input::placeholder {
+  color: #8a8a8a;
+}
+.crew-panel__input:focus {
+  box-shadow: inset 0 0 0 1px var(--ui-crd-line-strong, #cfcfcf);
+}
+.dark .crew-panel__input {
+  background: #19191b;
+  color: #ededed;
+  box-shadow: inset 0 0 0 1px var(--ui-crd-line, #2a2a2e);
+}
+.dark .crew-panel__input::placeholder {
+  color: #8b8b92;
+}
+.dark .crew-panel__input:focus {
+  box-shadow: inset 0 0 0 1px #3a3a40;
+}
+.crew-panel__send {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: #171717;
+  color: #fff;
+  cursor: pointer;
+  transition: opacity 140ms ease;
+}
+.crew-panel__send:hover {
+  opacity: 0.88;
+}
+.crew-panel__send:focus-visible {
+  outline: 2px solid rgba(0, 96, 226, 0.7);
+  outline-offset: 2px;
+}
+.dark .crew-panel__send {
+  background: #ededed;
+  color: #171717;
+}
+.crew-panel__send > svg {
+  width: 16px;
+  height: 16px;
+}
+/* the send arrow is sized by the button's own rule above; this class exists so
+   the markup carries no utility names */
+.crew-panel__send-glyph {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+/* the details panel's fixed anchor: it is portalled to the body and placed over
+   the open card, so it needs to outrank the page it floats above */
+.crew-panel-anchor {
+  z-index: 50;
+}
+
+/* the status badge with no room for a label: a 20px pill holding one glyph.
+   The glyph is centred by the badge itself now — it no longer renders an empty
+   label span, so there is no stray flex gap to cancel. This class only sizes
+   the pill and centres what is left. */
+.crew-status-pill {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* white hairline button, 30px tall, equal fill on the row — as measured on the
+   panel. Type: 13/18, no tracking. The old 12.5/500 with -0.075px tracking was
+   tuned for Latin: at 12.5px a CJK glyph is only ~12px wide, so medium weight
+   fills the counters and the negative tracking pulls strokes into each other —
+   批准 rendered as a smudge. Chinese needs the extra pixel and the lighter
+   weight; Latin keeps medium, because a Latin 400 stem is visibly thinner than
+   a CJK 400 stroke at the same size.
+
+   The label must never be cut: "Message" is 51.7px at 13px, but an equal-fill
+   third of a 227px panel leaves only 43.7px inside the padding, so it spilled
+   past the edge. flex-1 distributes the row evenly, min-width:max-content lets
+   a button refuse to shrink below its own word, and the row wraps when the
+   labels genuinely cannot share one line. */
+.crew-btn {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-width: max-content;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  letter-spacing: normal;
+  white-space: nowrap;
+  color: #171717;
+  cursor: pointer;
+  box-shadow:
+    0 0 0 1px var(--ui-crd-line, #ececec),
+    0 1px 2px rgba(0, 0, 0, 0.04);
+  transition: background-color 140ms ease;
+}
+.crew-btn[data-locale="zh"] {
+  font-weight: 400;
+}
+.crew-btn:hover {
+  background: #f5f5f5;
+}
+.crew-btn:focus-visible {
+  outline: 2px solid rgba(0, 96, 226, 0.7);
+  outline-offset: 2px;
+}
+.dark .crew-btn {
+  background: #26262a;
+  color: #ededed;
+  box-shadow: 0 0 0 1px var(--ui-crd-line, #2a2a2e);
+}
+.dark .crew-btn:hover {
+  background: #26262a;
+  box-shadow: 0 0 0 1px #3a3a40;
+}
+
+/* Negative tracking is a Latin device: it tightens the gap between stems that
+   are already far apart. A CJK glyph is a dense square, so the same tracking
+   pulls strokes together and the character fills in. Chinese runs at normal
+   tracking — including the title, which sets its own -0.01em in the Card
+   primitive and so cannot inherit the container's value. */
+.crew-panel[data-locale="zh"],
+.crew-panel[data-locale="zh"] :is(h2, h3, h4, p, span, button, input),
+.crew-card[data-locale="zh"],
+.crew-card[data-locale="zh"] :is(h2, h3, h4, p, span, button) {
+  letter-spacing: normal;
+}
+
+/* ------------------------------------------------------------------ */
+/* the crew's own frame: tray, header, tree                           */
+/* ------------------------------------------------------------------ */
+/* The tray the cards sit on. #fafafa rather than the Card primitive's
+   #f0f0f0: the cards are already #f0f0f0 plates inside themselves, and a
+   tray at the same value would flatten the two levels into one. */
+.usr-crew {
+  padding: 16px;
+  border-radius: 16px;
+  background: #fafafa;
+  /* 纵向排列 header 和 tree，让 tree 能撑满剩余高度。
+     没有这一层的话 tree 只是普通块级元素，
+     高度等于内容高度，下方的空白就没法被它利用。 */
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  /* 代理多到一行放不下时横向滚动，层数多到一屏放不下时纵向滚动。
+     滚动放在托盘这一层而不是 .crew-tree：tree 负责把卡片在
+     可用空间里居中，如果它自己带滚动条，滚动条会吃掉它的高度，
+     主控卡片就会偏离垂直中心。 */
+  overflow: auto;
+}
+.dark .usr-crew {
+  background: #09090b;
+}
+.crew-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.crew-header__title {
+  min-width: 0;
+}
+.crew-header__heading {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: #27272a;
+}
+.dark .crew-header__heading {
+  color: #f4f4f5;
+}
+/* the positioning context the routes and the flow overlay measure against.
+   It also fills the tray and centres the cards in it: a crew of three cards
+   used to sit at the top of a tall window with a screenful of empty tray
+   below, which read as "still loading" rather than "this is all of it".
+   `margin: auto` on a flex item centres it on both axes without needing a
+   wrapper, and it keeps working when the tree grows taller than the tray
+   (the auto margins collapse to zero and it scrolls normally). */
+.crew-tree {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  /* `safe center` 而不是 `center`：树比托盘矮时纵向居中（三张卡片不该
+     顶在窗口最上方，下面留一整屏空白会读成「还在加载」）；一旦树比托盘高，
+     `center` 会向上下两侧同时溢出，上半截被裁掉且无法滚动到 ——
+     `safe` 在放不下时退回顶部对齐，滚动就能从第一张卡片开始。
+
+     卡片行按固定 244px 排布，代理多了会超出托盘宽度。
+     溢出交给外层的 .usr-crew 处理（它才是滚动容器），
+     这里保持纯布局角色 —— 否则滚动条会占掉 tree 的高度，
+     主控卡片被顶上去，就不再落在托盘的正中。 */
+  justify-content: safe center;
+  min-width: max-content;
+}
+/* The card column is a fixed 244px, centred inside whatever column the tree
+   gives it: the connectors are drawn between column centres, so a card that
+   grew with its column would drift away from its own line. `max-width: 100%`
+   lets it shrink inside a narrower column — the details panel is sized from
+   this box (card width minus 4), so a 231px column yields a 227px panel. */
+.crew-lead,
+.crew-slot {
+  width: 244px;
+  max-width: 100%;
+}
+.crew-lead {
+  /* 水平方向由 margin-inline: auto 居中。
+     在 flex 列容器里这个写法依然有效，且不会影响纵向排列。 */
+  margin-inline: auto;
+  /* 主控卡片不参与纵向拉伸，保持自身高度 */
+  flex: none;
+}
+.crew-slot {
+  position: relative;
+}
+
+/* 接受 / 丢弃的运行条：挂在主控卡片下方。
+   它是「整次运行」的动作，所以放在主控下面而不是任何子卡片上。
+   横向居中，和主控卡片同一个中心线。 */
+.crew-runbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px auto 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--ui-bg-subtle, rgba(0, 0, 0, 0.03));
+  border: 1px solid var(--ui-border, rgba(0, 0, 0, 0.08));
+  /* 不参与纵向拉伸：它是个附属条，不该撑动卡片行高 */
+  flex: none;
+  font-size: 12px;
+  color: var(--ui-text-muted, #6b6b6b);
+  /* 出现时淡入而不是从零高度展开 —— 后者会推挤下面的子卡片，
+     让整个布局在运行结束的瞬间跳一下 */
+  animation: crew-runbar-in 220ms ease-out both;
+}
+
+@keyframes crew-runbar-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.crew-runbar__note {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.crew-runbar__btn {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-border, rgba(0, 0, 0, 0.12));
+  background: var(--ui-bg, #fff);
+  color: var(--ui-text, #1a1a1a);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, transform 90ms ease;
+}
+
+.crew-runbar__btn:hover:not(:disabled) {
+  background: var(--ui-bg-hover, rgba(0, 0, 0, 0.04));
+}
+
+.crew-runbar__btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.crew-runbar__btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 接受是主操作：它是这一步唯一「往前走」的选择，
+   丢弃是它的对照。用实心而不是描边来表明权重。 */
+.crew-runbar__btn--primary {
+  background: var(--ui-accent, #2563eb);
+  border-color: transparent;
+  color: #fff;
+}
+
+.crew-runbar__btn--primary:hover:not(:disabled) {
+  background: var(--ui-accent-hover, #1d4ed8);
+}
+
+.crew-runbar__err {
+  flex: 1 1 100%;
+  margin-top: 4px;
+  color: var(--ui-danger, #dc2626);
+  font-size: 12px;
+  /* 错误可能很长（比如「工作区有未提交改动」加文件列表），
+     折行而不是溢出，否则运行条会被撑宽到超出卡片列 */
+  overflow-wrap: anywhere;
+}
+
+/* the row of children, one equal column each.
+   Columns are a fixed 244px — the card's own width — so every card stays
+   exactly under its own connector however many are added.
+
+   `justify-content: safe center` is the important word. Plain `center`
+   overflows in both directions once the row is wider than the tray, and the
+   left half becomes unreachable — the first card gets cut off with no way to
+   scroll back to it. `safe` falls back to start-alignment exactly when the
+   content does not fit, so a narrow crew stays centred and a wide one scrolls
+   from its first card.
+
+   `grid-auto-rows: auto` + subgrid below is what keeps the grand-children rows
+   level. Each column is its own grid spanning two rows — the card, then its
+   kids — and those rows are the ROW's rows, shared through subgrid. A column
+   whose card carries a tool tray (27px taller) would otherwise push its kids
+   down by exactly that much, so two columns with grandchildren would start
+   them 27px apart. */
+.crew-children {
+  display: grid;
+  align-items: start;
+  justify-content: safe center;
+  gap: 12px;
+  /* 在 flex 列容器里不参与纵向拉伸，高度由卡片决定 */
+  flex: none;
+  grid-auto-rows: auto;
+}
+/* A column: the child card, then its grandchildren underneath. It is itself a
+   two-row grid that adopts the ROW's row tracks through subgrid, so "the card
+   row" and "the kids row" are single shared heights across every column.
+
+   Without subgrid each column was an independent block: a card with a tool tray
+   is 27px taller, and since the kids sit directly under the card they started
+   27px lower than the next column's. Two columns with grandchildren were visibly
+   out of line — the lines that connect them started at two different heights.
+
+   `grid-template-rows: subgrid` needs the parent to declare the rows it spans;
+   `grid-row: span 2` does that, and `grid-auto-rows: auto` on the row keeps them
+   content-sized rather than equal. */
+.crew-branch {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 2;
+  align-content: start;
+  /* A grid item's default `min-width: auto` lets its content widen it past the
+     column. The grandchildren block below is indented, and that indent used to
+     stretch the whole branch by 24px — see .crew-branch__kids. */
+  min-width: 0;
+}
+
+/* wide layout: a child sits centred in its column */
+.crew-branch__card {
+  display: flex;
+  justify-content: center;
+  /* The card row is one shared height (subgrid). Stretching this box and the
+     slot inside it means a card WITHOUT a tool tray still fills the row: the
+     extra 27px goes into its white body rather than leaving the card short.
+
+     That matters for the connectors. Routes are measured from the card's own
+     rect, and the trunk/elbow geometry assumes every card in the row starts
+     and ends on the same two lines. A shorter card would move its bottom edge
+     up and the lead→child drop would land 27px high on that column. */
+  align-items: stretch;
+  height: 100%;
+}
+/* the slot is the element the routes measure: let it fill the row */
+.crew-branch__card > .crew-slot {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+/* and the card primitive fills the slot, its white body taking the slack */
+.crew-branch__card > .crew-slot > .ui-crd {
+  flex: 1;
+  min-height: 0;
+}
+.crew-branch__card > .crew-slot > .ui-crd > .ui-crd__card {
+  flex: 1;
+}
+/* The grandchildren stack, indented from the parent so the level reads as a
+   child of the card above it.
+
+   `box-sizing` is what makes the indent safe: 24px of padding inside a 244px
+   column leaves 220px for the grand card, so the block stays exactly as wide
+   as its column. Without it the block measured 244 + 24 = 268px, and since a
+   grid item's default `min-width` is `auto` the item was stretched to its
+   content — the card inside then sat 12px right of the column's centre, while
+   the connector is drawn at the CARD's centre. That 12px was the visible
+   "the lines do not line up" bug: the third column, which has no
+   grandchildren, was the only one that looked right.
+
+   `width: 100%` plus `min-width: 0` pins the block to the column and lets the
+   cards inside shrink rather than push the grid wider. */
+.crew-branch__kids {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  padding-left: 24px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+/* Narrow layout: the tree is an indented list. The rail is a border on the
+   <ul>, not a drawn path — at this width the routes are not rendered at all,
+   and a straight rail is the honest picture of "this sits under that". */
+.crew-narrow {
+  margin: 8px 0 0;
+  padding: 0 0 0 20px;
+  border-left: 1.75px solid #83c7fe;
+  list-style: none;
+}
+.crew-narrow--2 {
+  padding-left: 16px;
+}
+.crew-narrow > li + li,
+.crew-narrow > li > .crew-narrow > li + li {
+  margin-top: 12px;
+}
+.dark .crew-narrow {
+  border-left-color: #0d548c;
+}
+
+/* ------------------------------------------------------------------ */
+/* classic typography for the crew cards, following the measured stage  */
+/* metrics: tray radius 16 / card 12, 10px padding, name 13px/600,      */
+/* meta lines 11.5px, activity 12px/16px (measured), tight 6px rhythm      */
+/* ------------------------------------------------------------------ */
+/* The crew's title is denser than the primitive's 20px default. The variable
+   lives on the CARD, not on the title, because the header's action slot is a
+   SIBLING of the title: custom properties inherit down the tree, never across,
+   so setting it on .ui-crd__title would leave the badge on the old 20px line and
+   put it 1.5px low, clipping the description. */
+.usr-crew .ui-crd {
+  --ui-crd-title-line: 17px;
+  /* The tool tray's own height: a 17px tile row plus 5px above and below.
+     Named here because the entrance animation has to grow from 0 to exactly
+     this, and the two numbers must not drift apart. */
+  --crew-tray-h: 27px;
+}
+.usr-crew .ui-crd__title {
+  font-size: 13px;
+  line-height: 17px;
+  font-weight: 600;
+}
+.usr-crew .ui-crd__desc {
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--ui-crd-faint, #8f8f8f);
+}
+.usr-crew .ui-crd__head {
+  gap: 7px;
+}
+.usr-crew .ui-crd__card {
+  gap: 6px;
+}
+.usr-crew .ui-crd__foot {
+  min-height: 0;
+  gap: 8px;
+  /* even breathing room above and below: the chip sits centred on the tray
+     strip instead of 1px high (4px above, 6px below read as a tilt) */
+  padding-block: 5px;
+  padding-inline: 6px 2px;
+  /* the footer's own type matches the card's meta lines (11.5/15), so the
+     tray note never reads larger than the model line above it */
+  font-size: 11.5px;
+  line-height: 15px;
+}
+
+/* ---- the tool tray's entrance -------------------------------------
+
+   The tray is mounted only when the agent actually has tools (see AgentCard),
+   so without this the tiles appeared in one frame while every other surface in
+   the crew fades or rises.
+
+   The strip's HEIGHT is not animated, and that is the whole point. The card
+   row's height comes from its tallest card (subgrid), so a tray growing from 0
+   to 27px would drag the row — and every other card's bottom edge — up and
+   down with it: the row was measured going 140 → 156 → 165 → 167 while the
+   white bodies stayed at 132. The connectors are measured from those edges, so
+   the lines jumped too.
+
+   Instead the tray is always its full height and only its CONTENTS are
+   revealed: `overflow: hidden` on the strip, the tiles sliding up into place
+   from behind the white card. Layout never changes, so nothing else moves. */
+.usr-crew .ui-crd__foot[data-tray] {
+  height: var(--crew-tray-h);
+  overflow: hidden;
+}
+
+.usr-crew .ui-crd__foot[data-tray] > .crew-tiles {
+  animation: crew-tray-tiles-in 260ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both;
+}
+
+/* from just below the strip's own bottom edge: the marks rise out of the card
+   rather than fading in place, which reads as the tray being uncovered */
+@keyframes crew-tray-tiles-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* reduced motion: no slide — the tray is simply there */
+@media (prefers-reduced-motion: reduce) {
+  .usr-crew .ui-crd__foot[data-tray] > .crew-tiles {
+    animation: none;
+  }
+}
+
+/* the handoff arrow and tool glyphs align to the cap height of that text */
+.usr-crew .ui-crd__foot > span > svg,
+.usr-crew .ui-crd__foot > span:not(.crew-act) svg {
+  transform: translateY(0.5px);
+}
+/* the dark rail is declared with the track above */
+
+
+
+/* ---- plugin brand marks ----------------------------------------
+   One colour per brand per theme, scoped to the document root so the
+   same variables serve the panel chips and the card tray tiles. Several
+   marks are near-black (GitHub, Notion, Vercel, MCP, Sentry, Confluence,
+   SQLite) and vanish on a dark chip; a couple (Airtable, Supabase) are
+   too pale on a light one. The adjusted values keep the brand's hue and
+   move only its lightness until the mark clears 3:1 against the chip. */
+:root {
+  --plug-github: #181717;
+  --plug-gitlab: #EA6523;
+  --plug-git: #F03C2E;
+  --plug-notion: #000000;
+  --plug-linear: #5E6AD2;
+  --plug-figma: #F24E1E;
+  --plug-sentry: #362D59;
+  --plug-postgresql: #4169E1;
+  --plug-sqlite: #003B57;
+  --plug-stripe: #635BFF;
+  --plug-vercel: #000000;
+  --plug-docker: #2393E8;
+  --plug-supabase: #31A16F;
+  --plug-jira: #0052CC;
+  --plug-confluence: #172B4D;
+  --plug-googledrive: #4285F4;
+  --plug-npm: #CB3837;
+  --plug-mongodb: #47A248;
+  --plug-redis: #FF4438;
+  --plug-cloudflare: #DB731D;
+  --plug-modelcontextprotocol: #000000;
+  --plug-raycast: #F05D5D;
+  --plug-obsidian: #7C3AED;
+  --plug-airtable: #1399CC;
+  --plug-telegram: #2398D2;
+  --plug-discord: #5865F2;
+}
+:root.dark,
+:root[data-theme="dark"] {
+  --plug-github: #747474;
+  --plug-gitlab: #FC6D26;
+  --plug-git: #F03C2E;
+  --plug-notion: #737373;
+  --plug-linear: #5E6AD2;
+  --plug-figma: #F24E1E;
+  --plug-sentry: #76708E;
+  --plug-postgresql: #436BE1;
+  --plug-sqlite: #527A8D;
+  --plug-stripe: #635BFF;
+  --plug-vercel: #737373;
+  --plug-docker: #2496ED;
+  --plug-supabase: #3FCF8E;
+  --plug-jira: #2E71D5;
+  --plug-confluence: #68758B;
+  --plug-googledrive: #4285F4;
+  --plug-npm: #CE4241;
+  --plug-mongodb: #47A248;
+  --plug-redis: #FF4438;
+  --plug-cloudflare: #F38020;
+  --plug-modelcontextprotocol: #737373;
+  --plug-raycast: #FF6363;
+  --plug-obsidian: #8A50EF;
+  --plug-airtable: #18BFFF;
+  --plug-telegram: #26A5E4;
+  --plug-discord: #5865F2;
+}
+
+/* ------------------------------------------------------------------ */
+/* 头像                                                                */
+/* ------------------------------------------------------------------ */
+
+/* 一个圆，里面叠了「按 seed 生成的图案」和首字母。
+   图案负责识别性（同一个 agent 永远同一个样子），
+   首字母负责可读性（一眼知道是哪个）。
+
+   不用 overflow: hidden：working 时的外圈弧要画在边界上。 */
+.ui-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: 50%;
+  overflow: visible;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+
+.ui-avatar__pattern {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  overflow: hidden;
+}
+
+.ui-avatar__initial {
+  position: relative;
+  /* 图案已经够淡，文字不需要额外的底色，但加一层极轻的描边
+     能让它在任何图案上都站得住 */
+  text-shadow: 0 0 1px rgb(255 255 255 / 0.6);
+}
+
+.ui-avatar__ring {
+  position: absolute;
+  inset: 0;
+  animation: ui-avatar-spin 1.6s linear infinite;
+}
+
+@keyframes ui-avatar-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 减少动效偏好：停掉旋转，改成静态弧 ——
+   完全去掉的话「它在跑」这个信息就丢了。 */
+@media (prefers-reduced-motion: reduce) {
+  .ui-avatar__ring {
+    animation: none;
+  }
+}

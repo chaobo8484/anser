@@ -1,0 +1,39 @@
+# 换行符策略。
+#
+# 为什么需要这个文件：本仓库的 core.autocrlf=true。它提交时把 CRLF
+# 转成 LF，但 checkout 时又会把 LF 转回 CRLF。对 Go 和 TypeScript 无害，
+# 对 shell 脚本是致命的 —— build/linux/*.sh 和 build/android/gradlew
+# 一旦带 CRLF，在 Linux 或 CI 里会报 `bad interpreter: /bin/sh^M`。
+#
+# 所以这里显式固定：仓库内一律 LF，只让 Windows 专有的脚本保持 CRLF。
+
+# 默认：所有文本文件在仓库里存 LF。
+* text=auto eol=lf
+
+# Windows 专有脚本。这些文件只会在 Windows 上被 cmd.exe / PowerShell
+# 执行，而它们对 LF 的支持并不一致，所以保持 CRLF。
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf
+*.nsi   text eol=crlf
+*.nsh   text eol=crlf
+
+# 二进制：不要做任何换行符转换，也不要尝试 diff。
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.icns  binary
+*.car   binary
+*.jar   binary
+*.exe   binary
+*.dll   binary
+*.pdb   binary
+
+# 锁定文件：内容由工具生成，不参与 diff 统计。
+pnpm-lock.yaml  -diff linguist-generated
+go.sum          -diff linguist-generated
+
+# 生成的 TypeScript 代理，改 Go 方法签名后重新生成即可。
+frontend/bindings/**  linguist-generated

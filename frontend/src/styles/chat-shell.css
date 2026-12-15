@@ -1,0 +1,354 @@
+/* 对话视图的外壳。
+ *
+ * Thread 组件自己负责内部布局（消息区、滚动、输入框吸底），
+ * 这里只给它一个填满容器的高度，以及两个自定义位置的样式：
+ * 空态文案和 agent 选择器。
+ */
+
+.chat-shell {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  /* Thread 内部是 flex 列，需要父级给一个确定的高度才能正确滚动 */
+  overflow: hidden;
+}
+
+/* 空态下放开 Viewport 的纵向裁剪。
+ *
+ * 空态时输入框垂直居中，它上方的 Viewport 只有内容高度（flex-none），
+ * 而 agent 菜单是 `absolute bottom-full` —— 向上弹出，会超出 Viewport
+ * 的顶边。Viewport 默认 `overflow-y: auto`，于是菜单上半截被裁掉，
+ * 只剩最后两项可见。
+ *
+ * 空态本来就没有可滚动的内容（Viewport 高度等于内容高度），所以这里
+ * 改成 visible 不会影响滚动，只是让菜单能溢出去。
+ *
+ * 用 `.aui-thread-root.justify-center` 判断空态：ThreadRoot 在 isEmpty
+ * 时加这个类（见 thread.aui.tsx），是唯一稳定的空态标记 —— 欢迎文案
+ * 在空态里也可能不渲染，不能拿它当依据。
+ *
+ * 有消息时不能这么做：那时 Viewport 是 `flex-1` 且真的在滚动，
+ * 放开裁剪会让长对话直接溢出窗口。而那时输入框在底部，菜单向上弹
+ * 有充足空间，本来也不会被裁。 */
+.chat-shell .aui-thread-root.justify-center [data-slot="aui_thread-viewport"] {
+  overflow-y: visible;
+}
+
+/* 空态：和原来那套文案的位置一致，但字号跟随 assistant-ui 的排版 */
+.chat-shell__welcome {
+  padding: 8px 0 4px;
+}
+
+.chat-shell__welcome h2 {
+  margin: 0 0 6px;
+  font-size: calc(17px * var(--ui-scale));
+  font-weight: 600;
+  color: var(--text);
+}
+
+.chat-shell__welcome p {
+  margin: 0;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+/* agent 选择器：在输入框的按钮行里，靠右，紧挨发送按钮。
+ *
+ * 现在用的是 assistant-ui 的 composer 模型选择积木
+ * （ComposerModelTrigger + ComposerMenu + ComposerModelItem），
+ * 不再是原生 select。所以这里只管「外壳」的定位和尺寸，
+ * 按钮和菜单的视觉交给积木自己的 Tailwind 类。
+ *
+ * 外壳用 relative：ComposerMenu 是 absolute 定位，要有一个定位祖先。
+ * inline-flex 让它只占内容宽度，不把整行撑开。 */
+.chat-shell__agent {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 触发器尺寸覆盖。
+ *
+ * ComposerModelTrigger 自带 `h-8`（32px）和 `text-[12.5px]`，
+ * 是给「独立模型选择器」的比例。这里跟着输入框的字号（15px）和
+ * 发送按钮（36px）走，否则会显得缩着。
+ *
+ * 用 !important 是因为积木的类在 @layer utilities 里，
+ * 而这条规则没有分层 —— 理论上不分层更高，但 tailwind-merge 可能
+ * 已经把 h-8 和 text-[12.5px] 合并成别的组合，所以显式压一下更稳。 */
+.chat-shell__agent [data-slot="composer-model-trigger"] {
+  height: calc(30px * var(--ui-scale)) !important;
+  padding: 0 calc(7px * var(--ui-scale)) !important;
+  border-radius: calc(8px * var(--ui-scale)) !important;
+  font-size: calc(13px * var(--ui-scale)) !important;
+  gap: calc(5px * var(--ui-scale)) !important;
+  color: var(--muted);
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.chat-shell__agent [data-slot="composer-model-trigger"]:hover {
+  color: var(--text);
+}
+
+/* 菜单项的字号也跟着缩放。ComposerMenuItem 内部用的是默认字号，
+ * 在大字号档位下会显得和触发器不匹配。 */
+.chat-shell__agent [data-slot="composer-menu"] {
+  font-size: calc(13px * var(--ui-scale));
+}
+
+/* ------------------------------------------------------------------ */
+/* 输入框                                                              */
+/* ------------------------------------------------------------------ */
+
+/* 卡片本体。
+ *
+ * 参考图里这块是纯白、无边框、带一层极柔的下投影，浮在灰底之上 ——
+ * 那种「浮起来一层」的感觉靠投影而不是描边。ComposerBar 自带的
+ * `paper` 是 `bg-background`（灰）+ 细边框，在灰底页面里几乎看不出边界，
+ * 所以这里两样都换掉。
+ *
+ * 白底用 --panel 而不是硬编码 #fff：深色模式下 --panel 是 #232326，
+ * 同一份规则自动跟着换。 */
+.chat-shell .aui-composer-shell {
+  background: var(--panel);
+
+  /* 内边距和圆角。
+   *
+   * ComposerBar 自带的 `p-2.5`（10px）在 15px 字号下显得局促 ——
+   * 文字几乎贴着圆角。这里放到 12px，并让圆角跟着内容高度一起长
+   * （26px 而不是 24px），否则卡片变高之后圆角看起来会变「方」。
+   *
+   * 用 --ui-scale 缩放，和输入框的字号保持同一节奏。 */
+  padding: calc(12px * var(--ui-scale));
+  border-radius: calc(26px * var(--ui-scale));
+  gap: calc(6px * var(--ui-scale));
+
+  /* 投影。
+   *
+   * 值直接照抄参考项目的 `--shadow-float`：
+   *
+   *     0 2px 8px 0 rgb(0 0 0 / 0.05)
+   *
+   * **一层，不是两层。** 参考项目那里有一条明确的理由：卡片背后是
+   * 半透明的窗口材质，叠加的多层阴影没有干净的边缘可以落，会糊成
+   * 一团污渍。我之前用的「大扩散 + 小锐利」两层组合是给不透明背景
+   * 设计的，在这里是错的方向。
+   *
+   * **而且它不随焦点变化。** 参考项目的 composer 是静态的 ——
+   * 聚焦时没有任何视觉反应（它的 foundation.css 里有一条
+   * `:is(*:focus, *:focus-visible, *:focus-within) { outline: none
+   * !important }`，明确禁止所有焦点环）。阴影只是「这块浮在页面上」
+   * 的静态语义，不是交互反馈。
+   *
+   * 这也解释了为什么之前那个「聚焦时阴影加深」怎么看都不对：它把
+   * 一个静态的材质属性当成了状态指示器。 */
+  box-shadow: 0 2px 8px 0 rgb(0 0 0 / 0.05);
+}
+
+.dark .chat-shell .aui-composer-shell {
+  /* 深色下纯黑阴影在深底上不可见，靠一层极淡的白色描边交代边界
+     （JSX 里那个 dark:border-white/[0.06] 与这里配合），阴影本身
+     保持和浅色同量级，不要加深 —— 加深只会让卡片看起来像脏了。 */
+  box-shadow: 0 2px 8px 0 rgb(0 0 0 / 0.3);
+}
+
+/* 输入框本体。
+ *
+ * 参考图里它是一行较高的文字，左右留白和卡片内边距分开 ——
+ * 直接撑满会让光标贴到圆角边上。
+ *
+ * 15px 而不是 body 的 14px：这是整个界面里唯一需要「读自己刚打的字」
+ * 的地方，比周围正文大半档会让输入时的确认感更强，而且和下面 13px
+ * 的控件行拉开了层级。仍然乘 --ui-scale，字号档位切换时跟着走。
+ *
+ * 元素是 textarea 而不是 input（Shift+Enter 要换行）。高度由
+ * primitive 内部的 react-textarea-autosize 控制 —— 它会写
+ * style.height，所以这里**不能**设 height，否则会打架。只给一个
+ * 上限：超过就内部滚动，而不是把卡片撑得比窗口还高。 */
+.chat-shell .aui-composer-input {
+  width: 100%;
+  /* 顶部 5px，其余 8px。顶边比底边小是有意的：文字上方还有卡片的
+     12px 内边距（.aui-composer-shell），两者相加才是视觉上的上留白；
+     底边则直接对着按钮行，需要自己留够。 */
+  padding: 5px 8px 8px;
+  font-size: calc(15px * var(--ui-scale));
+  line-height: 1.5;
+  color: var(--text);
+
+  /* textarea 默认可以拖拽改大小，在聊天输入框里会破坏布局。
+     tailwind.css 里有一条全局 `resize: vertical`，这里必须覆盖成
+     none —— 那个默认值对普通表单是合理的，对自动增高的聊天框不是。 */
+  resize: none;
+
+  /* 自动增高的上限。大约 8 行，再长就内部滚动。
+     用 px 而不是 max-height: 50vh：固定值让不同窗口尺寸下的行为
+     一致，不会因为窗口变矮而突然开始滚动。 */
+  max-height: calc(200px * var(--ui-scale));
+  overflow-y: auto;
+
+  /* 换行符要保留（textarea 默认就保留，这里写明是为了不让以后的
+     `white-space` 重置误伤）。 */
+  white-space: pre-wrap;
+
+  /* 长单词/URL 要能断行，否则会横向溢出撑出滚动条。 */
+  overflow-wrap: break-word;
+}
+
+.chat-shell .aui-composer-input::placeholder {
+  color: var(--muted);
+}
+
+/* ------------------------------------------------------------------ */
+/* 焦点                                                                */
+/* ------------------------------------------------------------------ */
+
+/* 这里**故意没有** `:focus-within` 的样式。
+ *
+ * 我一开始加过一条「聚焦时阴影加深」，那是把静态的材质属性当成了
+ * 状态指示器 —— 参考项目的 composer 是静止的，聚焦不产生任何视觉
+ * 变化。它甚至有一条全局规则明确禁止所有焦点环：
+ *
+ *     :is(*:focus, *:focus-visible, *:focus-within) { outline: none !important; }
+ *
+ * 输入框自己的默认 outline 已经在 tailwind.css 里关掉了（那条注释还
+ * 提到「靠外层卡片边框表达焦点」，现在也失效了 —— 边框同样是静止的）。
+ *
+ * 如果之后确实需要焦点提示，正确的做法是**换一个维度**而不是加深
+ * 阴影：比如光标颜色、或者卡片边缘出现一道极细的强调色描边。加深
+ * 阴影会让人以为整块浮起来了，语义不对。 */
+
+/* 消息气泡里的段落不要外边距。
+ *
+ * 项目没有引入 Tailwind 的 preflight（那会重写整套界面样式），
+ * 所以浏览器对 `<p>` 的默认 `margin: 1em 0` 还在。在消息气泡里
+ * 这会让一个两字的消息凭空高出 28px（上下各 14px），气泡看起来
+ * 像被拉长了。
+ *
+ * 用 `> p` 而不是 `p`：只处理气泡的直接子段落，不影响嵌套的
+ * markdown 列表、引用块内部那些真正需要间距的段落。 */
+.chat-shell .aui-user-message-content > p {
+  margin: 0;
+}
+
+/* 多段落时（Shift+Enter 换行产生的）段间还是要留一点距离，
+   但不能是默认的 1em。 */
+.chat-shell .aui-user-message-content > p + p {
+  margin-top: 0.35em;
+}
+
+/* 助手消息的 markdown 段落同理。registry 的 markdown-text
+   自己会加间距，这里只兜底第一段和最后一段不要顶到边。 */
+.chat-shell .aui-assistant-message-content > :first-child {
+  margin-top: 0;
+}
+
+.chat-shell .aui-assistant-message-content > :last-child {
+  margin-bottom: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* 发送按钮                                                            */
+/* ------------------------------------------------------------------ */
+
+/* 参考图里是一个深色实心圆 + 白色上箭头。
+ *
+ * shadcn 的 variant="default" 给的是 `bg-primary`（项目的 --accent，
+ * 蓝色）。这里换成前景色系 —— 灰黑底白箭头，和参考图一致，也不会在
+ * 整页只有这一个蓝色元素时抢走注意力。
+ *
+ * 禁用态用同一套色系但降到 40% 不透明度：形状不变，只是「还按不动」。
+ * 参考图里那个灰圆正是禁用态的样子。
+ *
+ * 尺寸写在这里而不是靠 JSX 的 `size-8`：那是个固定 32px，不跟
+ * --ui-scale 走。36px 是配合 15px 输入字号的比例 —— 再小会让按钮
+ * 在加高后的卡片里显得缩着。 */
+.chat-shell .aui-composer-send {
+  width: calc(36px * var(--ui-scale));
+  height: calc(36px * var(--ui-scale));
+  background: var(--text);
+  color: var(--panel);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.chat-shell .aui-composer-send:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.chat-shell .aui-composer-send:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.chat-shell .aui-composer-send:disabled {
+  background: var(--text);
+  color: var(--panel);
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* 停止按钮：和发送按钮同一套外观，只是图标不同。
+ *
+ * 它原来是 `bg-primary` —— 项目的 --accent（#0190fe，蓝）。整个界面
+ * 是黑白灰语义，只有这一个蓝色元素会显得很突兀，而且它和发送按钮
+ * 是同一个位置的两个状态（生成中 / 可发送），视觉上应该是一回事：
+ * 同一个圆、同一个颜色，只是里面的图形从箭头换成方块。
+ *
+ * 尺寸也统一到 36px。JSX 里的 `size-7` 是固定 28px，比发送按钮小
+ * 一圈 —— 两个状态交替出现时，按钮会「缩一下」，很明显。 */
+.chat-shell .aui-composer-cancel {
+  width: calc(36px * var(--ui-scale));
+  height: calc(36px * var(--ui-scale));
+  background: var(--text);
+  color: var(--panel);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.chat-shell .aui-composer-cancel:hover:not(:disabled) {
+  /* `background` 也要写：shadcn 的 `hover:bg-primary/80` 在
+     @layer utilities 里，而这条规则不分层 —— 理论上更高，
+     但 background-color 是简写覆盖的，显式再写一次更稳。 */
+  background: var(--text);
+  opacity: 0.88;
+}
+
+.chat-shell .aui-composer-cancel:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+/* 方块图标。18px 的方形比箭头显得更重，所以缩到 13px ——
+   两者的「墨迹面积」接近时，切换状态才不会有重量突变。 */
+.chat-shell .aui-composer-cancel-icon {
+  width: calc(13px * var(--ui-scale));
+  height: calc(13px * var(--ui-scale));
+  border-radius: calc(2px * var(--ui-scale));
+}
+
+/* 附件按钮：和发送按钮同样大小，但不填底色 —— 它是次要操作。
+   悬停时给一层浅底，让它有可点的反馈。
+ *
+ * 尺寸跟着发送按钮走（36px），但图标本身要小一点，否则加号会显得
+ * 和箭头一样重。shadcn 的 `size-6` 是固定 24px，不跟 --ui-scale。 */
+.chat-shell .aui-composer-action-wrapper > button:first-child {
+  width: calc(36px * var(--ui-scale));
+  height: calc(36px * var(--ui-scale));
+  color: var(--muted);
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.chat-shell .aui-composer-action-wrapper > button:first-child:hover {
+  color: var(--text);
+  background: var(--pill);
+}
+
+/* 图标尺寸。加号用 18px，箭头用 18px，两者视觉重量接近但不相同 ——
+   箭头是实心填充的三角，同样尺寸下看起来会比加号重。 */
+.chat-shell .aui-composer-action-wrapper > button:first-child svg {
+  width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+}
+
+.chat-shell .aui-composer-send-icon {
+  width: calc(19px * var(--ui-scale));
+  height: calc(19px * var(--ui-scale));
+}

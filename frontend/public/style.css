@@ -1,0 +1,1676 @@
+:root {
+  --bg: #fafafa;
+  --panel: #ffffff;
+  --border: #e4e4e7;
+  --text: #18181b;
+  --muted: #71717a;
+  --accent: #0190fe;
+  color-scheme: light;
+
+  /* 以下取自 yetone/magpie 的 app.css 语义命名 */
+  --line: rgb(0 0 0 / 0.09); /* 面板之间的分隔线 */
+  --line-2: rgb(0 0 0 / 0.055); /* 更弱的一档，用于底栏上边 */
+  --pill: rgb(0 0 0 / 0.055); /* 悬停底 */
+  --fg-2: #52525b; /* 次级文字，未选中的行 */
+  --mark: #0190fe; /* 选中行的图标色 */
+
+  /* 窗口按钮的悬停 / 按下底。深色下要换成浅色系，
+     否则 #e4e4e7 在深色标题栏上是一块刺眼的白。 */
+  --btn-hover: #e4e4e7;
+  --btn-active: #d4d4d8;
+  /* 关闭按钮沿用 Windows 的红色悬停，深浅色通用 */
+  --close-hover: #c42b1c;
+  --close-active: #b32a1b;
+
+  /* 错误提示（Go 侧操作失败时浮在底部） */
+  --danger-bg: #fef2f2;
+  --danger-line: #fecaca;
+  --danger-fg: #991b1b;
+
+  /* 选中态（导航行、设置分类、顶部标签底衬）的投影。
+     选中项是「浮起来的一层」，只靠底衬颜色和背景差不够明显；
+     一层极浅的投影能把这一层从底面上托起来，而不像加粗那样抢注意力。
+     0.5px 的描边仍然单独用 --line 画，这里只管柔和的暗部。 */
+  --shadow-sel: 0 1px 2px rgb(0 0 0 / 0.07), 0 1px 1px rgb(0 0 0 / 0.04);
+
+  /* 浮层（顶部标签的弹出菜单）的投影。范围比 --shadow-sel 大得多：
+     浮层是真的悬在内容之上，需要一圈扩散的暗部把它的边界交代清楚，
+     否则边缘会和下面的卡片糊在一起。 */
+  --shadow-float: 0 10px 30px rgb(0 0 0 / 0.13), 0 2px 8px rgb(0 0 0 / 0.07);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', Roboto, sans-serif;
+  font-size: calc(14px * var(--ui-scale));
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  /* 无边框窗口：内容贴边，不留白 */
+  overflow: hidden;
+}
+
+/* ---------------- 自定义滚动条 ----------------
+
+   WebView2 默认滚动条是系统绘制的：浅灰轨道 + 17px 宽，和这套细描边的
+   界面完全不搭，而且在深色主题下仍然是浅色轨道。
+
+   这里改成自绘：8px 宽、透明轨道、圆角滑块，深浅色各一套颜色。
+   只在真正需要滚动时出现（内容不溢出就没有滑块），
+   并且覆盖式（overlay）不占布局宽度 —— 否则内容会在滚动条出现时跳一下。
+
+   作用范围是所有应用级滚动容器，不含 crew 卡片内部（那些有自己的样式）。
+
+   `:not(.quiet-scrollbar)` 是必须的。assistant-ui 那套组件（对话记录、
+   工具输出、代码块）用的是 tailwind.css 里的 quiet-scrollbar 工具类，
+   而那个类写在 @layer utilities 里 —— 无分层的样式在层叠中永远压过
+   有分层的，所以这里不加排除的话，那边精心调的 10px 槽、内缩滑块、
+   拖拽态颜色会被这几条整个盖掉，看起来像是根本没生效。 */
+
+.app-main *:not(.quiet-scrollbar)::-webkit-scrollbar,
+.chat *:not(.quiet-scrollbar)::-webkit-scrollbar,
+.settings *:not(.quiet-scrollbar)::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.app-main *:not(.quiet-scrollbar)::-webkit-scrollbar-track,
+.chat *:not(.quiet-scrollbar)::-webkit-scrollbar-track,
+.settings *:not(.quiet-scrollbar)::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.app-main *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb,
+.chat *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb,
+.settings *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.16);
+}
+
+.app-main *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb:hover,
+.chat *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb:hover,
+.settings *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb:hover {
+  background: rgb(0 0 0 / 0.3);
+}
+
+.dark .app-main *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb,
+.dark .chat *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb,
+.dark .settings *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.16);
+}
+
+.dark .app-main *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb:hover,
+.dark .chat *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb:hover,
+.dark .settings *:not(.quiet-scrollbar)::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 0.3);
+}
+
+/* 滚动条两端的按钮（上下箭头）系统默认会画，这里直接去掉 */
+.app-main *:not(.quiet-scrollbar)::-webkit-scrollbar-button,
+.chat *:not(.quiet-scrollbar)::-webkit-scrollbar-button,
+.settings *:not(.quiet-scrollbar)::-webkit-scrollbar-button {
+  display: none;
+}
+
+/* 角落方块：两个方向都能滚时右下角会出现，同样去掉 */
+.app-main *:not(.quiet-scrollbar)::-webkit-scrollbar-corner,
+.chat *:not(.quiet-scrollbar)::-webkit-scrollbar-corner,
+.settings *:not(.quiet-scrollbar)::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* 窗口外壳：侧边栏占满高度，右侧是标题栏 + 内容区 */
+.window {
+  display: flex;
+  flex-direction: row;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* 标题栏之下：内容区，纵向铺满 */
+.app-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ---------------- 自绘标题栏 ---------------- */
+
+.titlebar {
+  display: flex;
+  align-items: stretch;
+  /* 高度 = 上下内边距 10 + 内容 26 + 10 = 46px，与 .side-top 一致。
+     原先 36px 是因为 lead 没有上下内边距；现在两边都留白了，
+     标题栏必须跟着长高，否则 lead 的内容区只剩 16px，26px 的按钮会溢出。
+     窗口按钮（.titlebar__btn）是 stretch，会跟着变成 46px 高；
+     顶部标签（.seg）用 top: 50% 居中，自动适应。 */
+  height: calc(46px * var(--ui-scale));
+  flex: none;
+  background: var(--bg);
+  /* 顶部标签要相对整个标题栏居中，所以这里作为定位上下文 */
+  position: relative;
+}
+
+/* 左侧整块作为拖动区。app-region: drag 需要 Go 侧开启
+   WebviewWindowOptions.NonClientRegionSupport。 */
+.titlebar__drag {
+  flex: 1;
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.titlebar__buttons {
+  display: flex;
+  flex: none;
+}
+
+/* 标题栏左侧（侧边栏收起时）：品牌 + 展开按钮。
+   横向标签是绝对定位居中的，不在这条 flex 流里。
+
+   这里的内边距、gap、品牌字号必须与侧边栏的 .side-top 完全一致，
+   否则切换时按钮会横向跳动。
+   注意不加底部 padding：标题栏高度固定 36px，
+   加了会让按钮偏离垂直中心。 */
+.titlebar__lead {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  flex: 1;
+  min-width: 0;
+  /* 上下各 10px、左右与 .side-top 一致。
+     上下对称后内容回到垂直正中（36px 高，中心 18px），
+     之前只给顶部留白会让内容下移 2.5px。
+     侧边栏的 .side-top 必须用同样的值，否则切换时按钮会纵向跳动。 */
+  padding: calc(10px * var(--ui-scale)) calc(10px * var(--ui-scale))
+    calc(10px * var(--ui-scale)) calc(18px * var(--ui-scale));
+  /* 拖动区：空白处仍可拖窗口 */
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.titlebar__toggle {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(26px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
+  padding: 0;
+  border: none;
+  border-radius: calc(6px * var(--ui-scale));
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.titlebar__toggle:hover {
+  background: var(--pill);
+  color: var(--text);
+}
+
+.titlebar__brand {
+  display: flex;
+  align-items: center;
+  gap: calc(9px * var(--ui-scale));
+  /* 不用 flex: 1：标题栏比侧边栏宽得多，拉伸会把按钮推到最右。
+     保持内容宽度，按钮才能紧跟品牌，与侧边栏里的位置一致。 */
+  flex: none;
+  min-width: 0;
+  /* 与 .side-name 保持一致，切换时视觉不跳 */
+  font-size: calc(15px * var(--ui-scale));
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  color: var(--text);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.titlebar__brand > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 品牌标记与 .side-logo svg 保持一致尺寸和对齐补偿 */
+.titlebar__brand > svg {
+  width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  display: block;
+  /* 与 .side-logo 相同的下移，两种形态切换时标记位置才不跳 */
+  transform: translateY(1px);
+}
+
+/* 顶部形态的导航：横向标签条，参照 Magpie 的 .seg。
+   24px 高、6px 圆角、12.5px 字，选中项由一块滑动的底衬标记。
+
+   居中方式与 Magpie 一致：绝对定位 + translate(-50%, -50%)，
+   相对 .titlebar 居中，而不是相对 .titlebar__lead。
+   这样即使左侧品牌宽度变化，标签也始终在窗口正中。 */
+.seg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: calc(1px * var(--ui-scale));
+  flex: none;
+  padding: calc(2px * var(--ui-scale));
+  border-radius: calc(8px * var(--ui-scale));
+  /* 浮在 .titlebar__lead 的拖动区之上，否则点击会被窗口拖拽吞掉 */
+  z-index: 2;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* 选中底衬：绝对定位，位置与宽度由 spring.ts 的弹簧积分逐帧写入，
+   所以这里不设 transition —— 两者同时存在会互相打架。
+   投影与侧边栏的选中行同一套（--shadow-sel），
+   折叠态和展开态的选中标记看起来才是一回事。 */
+.seg-thumb {
+  position: absolute;
+  left: 0;
+  top: calc(2px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  border-radius: calc(6px * var(--ui-scale));
+  background: var(--panel);
+  box-shadow: inset 0 0 0 0.5px var(--line), var(--shadow-sel);
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform, width;
+  /* 位置与宽度由 spring.ts 逐帧写入，不能有 CSS 过渡，否则两者打架 */
+  transition: none;
+  /* 首帧不可见：effect 测量完位置才把它显出来 */
+  opacity: 0;
+}
+
+.seg .nav-row {
+  position: relative;
+  z-index: 1;
+  width: auto;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 calc(13px * var(--ui-scale));
+  border-radius: calc(6px * var(--ui-scale));
+  gap: calc(7px * var(--ui-scale));
+  font-size: calc(13.5px * var(--ui-scale));
+  background: transparent;
+  box-shadow: none;
+}
+
+/* 顶部标签的图标比侧边栏小一档，同样由 CSS 覆盖 lucide 的 size。
+   补偿量与侧边栏接近（实测偏上 1.33–2.0 逻辑像素），用同一个值。 */
+.seg .nav-ic {
+  width: calc(16px * var(--ui-scale));
+  height: calc(16px * var(--ui-scale));
+  --nav-ic-y: calc(1.25px * var(--ui-scale));
+}
+
+/* 选中项：底衬已经在下面，这里只提文字色，不再画自己的底 */
+.seg .nav-row.on {
+  background: transparent;
+  box-shadow: none;
+  color: var(--mark);
+  font-weight: 500;
+}
+
+.seg .nav-row:hover:not(.on) {
+  background: var(--pill);
+  color: var(--text);
+}
+
+/* ---------------- 顶部标签的设置分类浮层 ----------------
+
+   侧边栏收起后，「设置」的分类子项原本无处可去：它们渲染在 .side-foot 里，
+   而整个侧边栏此时是卸载状态。用户在顶部标签点了「设置」，
+   只能看到设置页却换不了分类，必须先把侧边栏展开 —— 多一步，而且不直观。
+
+   这里改成从「设置」标签向下弹出的浮层。与侧边栏里「子项从父项长出来」
+   是同一个隐喻，只是方向反过来：那边向上生长（父项固定在底部），
+   这边向下展开（父项在顶部）。
+
+   右边缘与「设置」标签对齐，用 JS 测量后写成 top / right。
+   不用 left: 0 + 宽度自适应：标签宽度随语言变化，
+   左对齐会让浮层偏到标签右侧一大截，看起来像没挂住。
+
+   用 fixed 而不是 absolute，并且挂到 body 上（见 NavList 里的 createPortal）：
+   标题栏只有 46px 高且 .app-main 有 overflow: hidden，
+   留在原地的话向下展开的部分会被整块裁掉，只剩顶上一丝。
+   用 fixed 时 left/top 相对视口，不受祖先的 transform 和裁剪影响。 */
+
+.seg-menu {
+  position: fixed;
+  /* top / right 由 NavList 测量后内联写入，与「设置」标签对齐 */
+  display: flex;
+  flex-direction: column;
+  gap: calc(1px * var(--ui-scale));
+  min-width: calc(150px * var(--ui-scale));
+  padding: calc(4px * var(--ui-scale));
+  border-radius: calc(10px * var(--ui-scale));
+  background: var(--panel);
+  box-shadow: inset 0 0 0 0.5px var(--line), var(--shadow-float);
+  /* 浮在最上层：它要盖住标题栏的标签和下面的内容区。
+     标题栏的按钮没有 z-index，内容区也没有，取 40 足够，
+     同时低于 morph-select 展开时的 30 之外的层级不会冲突（两者不会同时出现）。 */
+  z-index: 40;
+  transform-origin: top right;
+}
+
+/* 进场 / 退场都由 data-state 决定：收起时浮层先播完动画再卸载，
+   否则点「设置」收起的瞬间它就消失了，和展开的过渡完全不对等。 */
+.seg-menu[data-state='open'] {
+  animation: seg-menu-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.seg-menu[data-state='closed'] {
+  /* 收起朝它挂着的那个标签缩回去，方向与进场相反 */
+  animation: seg-menu-out 0.13s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+/* 从右上角长出来，和它挂着的那个标签有空间上的连续性 */
+@keyframes seg-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-4px * var(--ui-scale))) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes seg-menu-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(calc(-4px * var(--ui-scale))) scale(0.97);
+  }
+}
+
+/* 分类行。尺寸与侧边栏里的 .side-sub-row 一致：
+   同一份内容在两种形态下出现，行高和字号不一致会让人觉得是两个东西。 */
+.seg-menu__row {
+  display: flex;
+  align-items: center;
+  gap: calc(9px * var(--ui-scale));
+  width: 100%;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 calc(8px * var(--ui-scale));
+  border: none;
+  border-radius: calc(6px * var(--ui-scale));
+  background: transparent;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: calc(12.5px * var(--ui-scale));
+  text-align: left;
+  white-space: nowrap;
+  cursor: default;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.seg-menu__row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.seg-menu__row:hover:not(.on) {
+  background: var(--pill);
+  color: var(--text);
+}
+
+/* 选中：与侧边栏的子项同一套（卡片底 + 细描边 + 字重 + 图标提亮）。
+   浮层自己的底色就是 --panel，选中项再铺一层同色底等于没画，
+   所以这里换成 --pill 一档的浅色块，靠描边和字重区分。 */
+.seg-menu__row.on {
+  background: var(--pill);
+  color: var(--text);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  font-weight: 500;
+}
+
+.seg-menu__row .nav-ic {
+  width: calc(15px * var(--ui-scale));
+  height: calc(15px * var(--ui-scale));
+  --nav-ic-y: calc(1.1px * var(--ui-scale));
+}
+
+.seg-menu__row.on .nav-ic {
+  color: var(--mark);
+}
+
+/* 减少动效：直接出现 / 消失，不做缩放位移。
+   usePresence 在同样的媒体查询下会立刻卸载，两边一致。 */
+@media (prefers-reduced-motion: reduce) {
+  .seg-menu,
+  .seg-menu[data-state='open'],
+  .seg-menu[data-state='closed'],
+  .side-sub,
+  .side-sub[data-state='open'],
+  .side-sub[data-state='closed'] {
+    animation: none;
+  }
+}
+
+/* ---------------- 侧边栏 ↔ 顶部的形变动画 ----------------
+   移植自 Magpie 的 nav-morph。
+
+   View Transitions 会把每个带 view-transition-name 的元素
+   在前后两帧各截一张图，自动补间。所以导航项看起来是从
+   左侧列表「飞」进顶部标签条的，而不是淡出再淡入。
+
+   时长与曲线取自 Magpie：
+     --morph-t:    .32s
+     --morph-ease: cubic-bezier(.77, 0, .175, 1)  —— Mac 侧边栏的 ease-in-ease-out
+   帧率抖动最明显的开头正好落在几乎没东西在动的时刻。 */
+
+:root {
+  --morph-t: 0.32s;
+  --morph-ease: cubic-bezier(0.77, 0, 0.175, 1);
+
+  /* 界面缩放系数。1 = 标准档，设置页可切到 0.9 / 1.12。
+     外壳里所有尺寸都写成 calc(Npx * var(--ui-scale))，
+     这样一个变量就能同时缩放字号、行高、图标和间距。
+     只改 font-size 不行：写死的行高会把放大后的文字裁掉。 */
+  --ui-scale: 1;
+}
+
+/* ---------------- 深色主题 ----------------
+
+   品牌标记的黑白反转靠 currentColor 自动完成，不需要为深色单独写规则：
+   .side-logo 和 .titlebar__brand 都是 color: var(--text)，
+   这里把 --text 换成近白，方块就自动变成白底、鸟形透出深色页面。
+
+   但只改 --text 不够。--line / --line-2 / --pill 原本是
+   rgb(0 0 0 / α) 的半透明黑，深色下几乎看不见，必须换成半透明白。
+   这就是为什么这个块要整体覆盖变量，而不是只调几个颜色。
+
+   用 .dark 类而不是 @media (prefers-color-scheme: dark)：
+   主题有三档（浅色 / 深色 / 跟随系统），"跟随系统" 由 JS 解析成
+   确定的明暗后写类名。用媒体查询的话，用户手动选浅色时会被系统深色覆盖，
+   三档就没法各自独立生效了。
+
+   这也和 crew 组件的样式保持一致 —— 它们全部挂在 .dark 作用域下。 */
+
+.dark {
+  --bg: #18181b;
+  --panel: #232326;
+  --border: #2e2e33;
+  --text: #f4f4f5;
+  --muted: #a1a1aa;
+  --accent: #3ba0ff;
+  color-scheme: dark;
+
+  --line: rgb(255 255 255 / 0.1);
+  --line-2: rgb(255 255 255 / 0.06);
+  --pill: rgb(255 255 255 / 0.07);
+  --fg-2: #d4d4d8;
+  --mark: #3ba0ff;
+
+  /* 窗口按钮悬停底换成半透明白，在深色标题栏上是一层微光而不是白块 */
+  --btn-hover: rgb(255 255 255 / 0.09);
+  --btn-active: rgb(255 255 255 / 0.14);
+  --close-hover: #c42b1c;
+  --close-active: #b32a1b;
+
+  /* 错误提示：深色底 + 浅红字，保持可读又不刺眼 */
+  --danger-bg: #3a1d1d;
+  --danger-line: #5c2a2a;
+  --danger-fg: #fca5a5;
+
+  /* 深色下的投影要更黑、范围更小：浅色主题那层淡影
+     在深底上完全看不见，而大范围的黑影又会糊成一片脏灰。
+     加一条极淡的白色内高光，让选中项看起来是被顶光照亮的一层。 */
+  --shadow-sel: 0 1px 2px rgb(0 0 0 / 0.4), 0 1px 1px rgb(0 0 0 / 0.25);
+
+  /* 深色浮层：黑影要更实，同时补一圈极淡的白色描边充当「受光边缘」。
+     纯黑影在深底上会糊成一块没有边界的面，看不出这是一层浮起来的卡片。 */
+  --shadow-float: 0 12px 34px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.4);
+}
+
+
+/* 侧边栏面板整体作为一个元素滑出/滑入 */
+.nav-morph .sidebar {
+  view-transition-name: side;
+}
+
+/* 导航项：只保留 group 的位移补间，去掉新旧两份的淡入淡出。
+   否则同一个按钮会以两张半透明图叠着移动，文字重影。 */
+.nav-morph .nav-row {
+  view-transition-name: none;
+}
+
+.nav-morph .nav-row[data-view='crew'] {
+  view-transition-name: nav-crew;
+}
+
+.nav-morph .nav-row[data-view='tasks'] {
+  view-transition-name: nav-tasks;
+}
+
+.nav-morph .nav-row[data-view='settings'] {
+  view-transition-name: nav-settings;
+}
+
+/* 每个导航项的新旧快照不各自淡入淡出，位置由 group 的补间负责。
+   这样按钮是「整体飞过去」，而不是「旧的一个淡出、新的一个淡入」。
+   注意只能关掉 old/new，group 的补间必须保留，否则按钮不会移动。 */
+::view-transition-old(nav-crew),
+::view-transition-new(nav-crew),
+::view-transition-old(nav-tasks),
+::view-transition-new(nav-tasks),
+::view-transition-old(nav-settings),
+::view-transition-new(nav-settings) {
+  /* 关闭默认的 fade-in / fade-out，只留 group 的位移 */
+  animation: none;
+  /* 快照完全不透明，避免半透明叠加导致文字发灰 */
+  opacity: 1;
+  mix-blend-mode: normal;
+}
+
+/* 页面作为整体平移，而不是两份叠着淡入淡出 —— 后者会让每一行文字重影 */
+.nav-morph .content {
+  view-transition-name: page;
+}
+
+/* 所有组默认的时长与曲线 */
+::view-transition-group(*) {
+  z-index: 1;
+  animation-duration: var(--morph-t);
+  animation-timing-function: var(--morph-ease);
+}
+
+/* 截图不缩放，按元素自身尺寸绘制 */
+::view-transition-old(*),
+::view-transition-new(*) {
+  inline-size: auto;
+  block-size: auto;
+}
+
+/* 侧边栏与根节点垫在导航项下面：否则固定的侧边栏会盖住飞行的按钮 */
+::view-transition-group(root),
+::view-transition-group(side) {
+  z-index: 0;
+}
+
+/* 页面只保留新的那份，避免两帧内容叠印 */
+::view-transition-old(page) {
+  display: none;
+}
+
+::view-transition-new(page) {
+  animation: none;
+}
+
+/* 侧边栏自己滑进滑出，与导航项的飞行叠加 */
+::view-transition-old(side):only-child {
+  animation: side-out var(--morph-t) var(--morph-ease) both;
+}
+
+::view-transition-new(side):only-child {
+  animation: side-in var(--morph-t) var(--morph-ease) both;
+}
+
+@keyframes side-in {
+  from {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes side-out {
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+/* 减少动效：不做形变，直接切换 */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+   指针在侧边栏移动时，行文字按到指针的距离被点亮：
+   径向渐变裁到文字形状上（background-clip: text），
+   圆心是 --lx（指针的横向位置），亮度是 --si（0–1）。
+
+   渐变三段与 Magpie 一致：
+     0–12%   全亮（--hot）
+     45%     45% 的 hot 混 far
+     100%    --far（原色提亮 15% × --si） */
+
+@supports (color: color-mix(in oklab, red, blue)) {
+  /* 高亮生效时，原本的悬停底色让位，避免和渐变打架 */
+  .navlamp .nav-row:hover:not(.on) {
+    background: transparent;
+  }
+
+  /* 行的文字：默认色作为渐变里的「远色」基准 */
+  .nav-row > span {
+    --lo: var(--fg-2);
+  }
+
+  .nav-row > span.lit {
+    --hi: var(--text);
+    --hot: color-mix(in oklab, var(--hi) calc(var(--si) * 100%), var(--lo));
+    --far: color-mix(in oklab, var(--text) calc(var(--si) * 15%), var(--lo));
+    background: radial-gradient(
+      36px 400px at var(--lx) 50%,
+      var(--hot) 0%,
+      var(--hot) 12%,
+      color-mix(in oklab, var(--hot) 45%, var(--far)) 45%,
+      var(--far) 100%
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  /* 图标也跟着亮，但亮度取文字在图标中心处的值（--iw），
+     这样指针滑过文字时图标会自然明暗，而不是整块跳变 */
+  .nav-row > .nav-ic.lit {
+    --lo: var(--muted);
+    --hi: var(--text);
+    --hot: color-mix(in oklab, var(--hi) calc(var(--si) * 100%), var(--lo));
+    --far: color-mix(in oklab, var(--text) calc(var(--si) * 15%), var(--lo));
+    color: color-mix(in oklab, var(--hot) calc(var(--iw) * 100%), var(--far));
+    transition: none;
+  }
+}
+
+/* 减少动效时不做任何渐变，回到普通悬停 */
+@media (prefers-reduced-motion: reduce) {
+  .nav-row > span.lit,
+  .nav-row > .nav-ic.lit {
+    background: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: inherit;
+  }
+}
+
+.titlebar__btn {
+  width: calc(46px * var(--ui-scale));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: default;
+  padding: 0;
+  transition: background-color 0.1s ease;
+  /* 按钮区不能参与拖动，否则点击会被窗口拖拽吞掉 */
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+/* Windows 原生标题栏字形。Segoe Fluent Icons 是 Windows 11 的图标字体，
+   Segoe MDL2 Assets 是 Windows 10 的，两者码位相同，按顺序回退即可。
+   字号 11px 与放大后的标题栏按钮比例协调。 */
+.titlebar__glyph {
+  font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets', sans-serif;
+  font-size: calc(11px * var(--ui-scale));
+  line-height: 1;
+  font-weight: normal;
+  font-style: normal;
+  /* 图标字体不能被子像素抗锯齿影响，否则细笔画会发虚 */
+  -webkit-font-smoothing: antialiased;
+  speak: never;
+}
+
+.titlebar__btn:hover {
+  background: var(--btn-hover);
+}
+
+.titlebar__btn:active {
+  background: var(--btn-active);
+}
+
+/* 关闭按钮沿用 Windows 的红色悬停 */
+.titlebar__btn--close:hover {
+  background: var(--close-hover);
+  color: #ffffff;
+}
+
+.titlebar__btn--close:active {
+  background: var(--close-active);
+  color: #ffffff;
+}
+
+/* ---------------- 内容区 ---------------- */
+
+.crew-shell {
+  flex: 1;
+  min-height: 0;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+/* AgentCrew 的根节点自带背景，但只包裹内容高度。
+   让它撑满容器，避免底部露出 body 底色形成断层。 */
+.crew-shell > .usr-crew {
+  flex: 1;
+}
+
+/* ---------------- 侧边栏（参照 yetone/magpie）----------------
+   尺寸取自 Magpie 的 app.css：
+   宽度 224px（窄窗口 196px）、行高 34px、圆角 7px、
+   图标 18px。 */
+
+.sidebar {
+  position: relative;
+  flex: none;
+  /* 宽度由 Sidebar.tsx 的内联样式覆盖（拖动可调），这里的默认值也跟随缩放。
+     内联样式那边同样乘了 --ui-scale，两处保持一致。 */
+  width: calc(224px * var(--ui-scale));
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-right: 0.5px solid var(--line);
+  transition: width 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 折叠：宽度收到 0，边框一并去掉，内容区自然占满 */
+.sidebar--collapsed {
+  width: 0;
+  border-right: none;
+  overflow: hidden;
+}
+
+@media (max-width: 859px) {
+  .sidebar {
+    width: calc(196px * var(--ui-scale));
+  }
+}
+
+/* 顶部：标题栏的左端，高度与 TitleBar 一致，可拖动窗口。
+
+   左侧内边距 18px 让品牌与导航行的左边缘对齐
+   （.side-scroll 的 10px + .nav-row 的 8px = 18px）。
+   标题栏的 .titlebar__lead 必须用同样的值，切换时按钮位置才不会跳。 */
+.side-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  /* 不写固定 height：上下内边距各 10px + 内容 26px = 46px，
+     由内容自然撑开。写死 36px 会让 box-sizing: border-box 把内边距
+     算进高度，内容区只剩 16px，26px 的按钮会溢出。
+     .titlebar__lead 在标题栏里也是这个高度，两边切换时按钮位置才对得上。 */
+  padding: calc(10px * var(--ui-scale)) calc(10px * var(--ui-scale))
+    calc(10px * var(--ui-scale)) calc(18px * var(--ui-scale));
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.side-brand {
+  display: flex;
+  align-items: center;
+  gap: calc(9px * var(--ui-scale));
+  /* 不用 flex: 1：那会把折叠按钮推到侧边栏右边缘，
+     而标题栏里按钮紧跟品牌，切换时位置就跳。
+     保持内容宽度，按钮在两种状态下都紧跟品牌。 */
+  flex: none;
+  min-width: 0;
+}
+
+.side-logo {
+  display: flex;
+  flex: none;
+  /* 品牌标记是实心圆角方块，方块本身吃 currentColor：
+     浅色主题下 --text 近黑 → 黑底、鸟形镂空透出页面底色；
+     深色主题下 --text 变白 → 白底、鸟形透出深色页面。
+     两套主题共用一条规则，不需要各写一份。 */
+  color: var(--text);
+  /* 方块的墨迹中心就是几何中心，而文字字形在行盒里偏下，
+     所以下移一点才和「Anser」对齐。数值由像素扫描定。 */
+  transform: translateY(1px);
+}
+
+.side-logo svg {
+  width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  /* 去掉 svg 默认的 inline 基线间隙，否则容器高度会比 18px 多出几个像素，
+     把 flex 的居中和下面文字的对齐都带偏 */
+  display: block;
+}
+
+.side-name {
+  /* 比导航行（14px）大一号，建立标题层级 */
+  font-size: calc(15px * var(--ui-scale));
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-toggle {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 26×26：满足最小点击区域，同时与 36px 的标题栏留出上下各 5px */
+  width: calc(26px * var(--ui-scale));
+  height: calc(26px * var(--ui-scale));
+  padding: 0;
+  border: none;
+  border-radius: calc(6px * var(--ui-scale));
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+  /* 按钮不能参与拖动，否则点不到 */
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.side-toggle:hover {
+  background: var(--pill);
+  color: var(--text);
+}
+
+/* 滚动区：分组与页面按钮 */
+.side-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 calc(10px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  scrollbar-width: none;
+}
+
+.side-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* 上下还有内容时淡出边缘，避免被裁的行看起来压在线上 */
+.side-scroll.more-below {
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 24px), transparent);
+}
+
+.side-scroll.more-above {
+  -webkit-mask-image: linear-gradient(transparent, #000 24px);
+  mask-image: linear-gradient(transparent, #000 24px);
+}
+
+.side-scroll.more-above.more-below {
+  -webkit-mask-image: linear-gradient(transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1px * var(--ui-scale));
+  /* 与品牌之间的呼吸。原先由分组标题的上内边距提供，
+     分组标题删掉后改由这里负责。 */
+  padding-top: calc(10px * var(--ui-scale));
+  /* 选中底衬是 absolute 定位，需要一个定位祖先。 */
+  position: relative;
+}
+
+/* 侧边栏的选中底衬 —— 与顶部标签的 .seg-thumb 是同一套机制，
+   只是走纵向而不是横向。
+ *
+ * 位置与高度由 spring.ts 的弹簧积分逐帧写入（见 NavList 里那段
+ * effect），所以这里**不能**有 transition：两者同时存在会互相打架。
+ *
+ * 视觉上和原来的 .nav-row.on 完全一致（卡片底 + 细描边 + 浅投影），
+ * 区别只是它现在是一块独立移动的图层，而不是每行自己画一个。
+ * 这样切换选中项时看到的是「一块底衬滑过去」，而不是「旧的高亮
+ * 瞬间消失、新的瞬间出现」。 */
+.nav-thumb {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  border-radius: calc(7px * var(--ui-scale));
+  background: var(--panel);
+  box-shadow: inset 0 0 0 0.5px var(--line), var(--shadow-sel);
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform, height;
+  /* 位置与高度由 spring.ts 逐帧写入，不能有 CSS 过渡 */
+  transition: none;
+  /* 首帧不可见：effect 测量完位置才把它显出来，
+     否则会看到一块底衬闪在左上角。透明度由 JS 直接写。 */
+  opacity: 0;
+}
+
+/* 底衬已经在下面了，选中行自己不再画背景和投影，只提文字色。
+   和 .seg .nav-row.on 的处理方式一致。 */
+.nav .nav-row.on {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* 行要浮在底衬之上，否则底衬会把文字盖住。 */
+.nav .nav-row {
+  position: relative;
+  z-index: 1;
+}
+
+/* 页面行：34px 高、7px 圆角、图标与文字间距 10px */
+.nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: calc(10px * var(--ui-scale));
+  width: 100%;
+  height: calc(34px * var(--ui-scale));
+  padding: 0 calc(8px * var(--ui-scale));
+  border: none;
+  border-radius: calc(7px * var(--ui-scale));
+  background: transparent;
+  font: inherit;
+  font-size: calc(14px * var(--ui-scale));
+  color: var(--fg-2);
+  text-align: left;
+  white-space: nowrap;
+  cursor: default;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.nav-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 悬停：弱一档的底，文字提到正文色 */
+.nav-row:hover:not(.on) {
+  background: var(--pill);
+  color: var(--text);
+}
+
+/* 选中行本身的视觉已经移交给 .nav-thumb（那块滑动底衬）——
+   选中行自己不再画背景和投影，否则会看到「底衬 + 行自己的底」两层叠在一起，
+   移动时边缘会露出双影。
+ 
+   这里保留 font-weight 和 color：文字是行自己的，不该跟着底衬走。 */
+.nav-row.on {
+  background: transparent;
+  color: var(--text);
+  box-shadow: none;
+  font-weight: 500;
+}
+
+/* 图标：未选中偏灰，选中提亮 */
+.nav-ic {
+  flex: none;
+  /* 覆盖 lucide 的 size 属性：CSS 的 width/height 优先级更高，
+     所以尺寸统一在这里控制，组件里不用改。 */
+  width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  /* 两个可调参数拆成变量，避免「翻转」和「对齐补偿」互相覆盖：
+       --nav-ic-y     垂直对齐补偿，不同容器取值不同
+       --nav-ic-flip  1 = 正常，-1 = 上下翻转
+     transform 只在这里声明一次，各处只改变量，
+     就不用和 .seg / .side-foot 的选择器优先级打架。 */
+  --nav-ic-y: calc(1.25px * var(--ui-scale));
+  --nav-ic-flip: 1;
+  /* 视觉对齐补偿。实测：图标墨迹中心比文字墨迹中心偏上约 1.3 逻辑像素，
+     因为 lucide 的 24×24 画布让墨迹居中，而文字的行高（normal）
+     让字形在盒子里偏下。用 transform 下移，不影响布局。
+     1.25px 是像素级扫描后残余误差最小的值（±0.33px，即半个物理像素）。
+     scaleY 绕元素中心翻转，不改变包围盒，所以不会破坏这个补偿。 */
+  transform: translateY(var(--nav-ic-y)) scaleY(var(--nav-ic-flip));
+  color: var(--muted);
+  transition: color 0.12s ease;
+}
+
+/* 上下翻转的图标。用于 Crew：lucide 的 git-fork 是「上二下一」，
+   翻转后成「上一二下」，读作一个主代理派生出多个子代理。 */
+.nav-ic--flip-y {
+  --nav-ic-flip: -1;
+}
+
+.nav-row.on .nav-ic {
+  color: var(--mark);
+}
+
+/* 底部：设置按钮 + 网关状态，与滚动区之间一条细线。
+   这里刻意不用 gap：设置分类收起时高度会塌到 0，
+   但 flex gap 不会跟着消失，元素最终卸载时就会跳 2px。
+   间距改由 .side-sub-inner 的 margin-bottom 提供，
+   它随内容一起被 overflow: hidden 裁掉，收起过程是连续的。 */
+.side-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: calc(8px * var(--ui-scale)) calc(10px * var(--ui-scale)) calc(10px * var(--ui-scale));
+  border-top: 0.5px solid var(--line-2);
+}
+
+/* 底部的设置项与主导航同宽同高，左侧内边距对齐滚动区里的行 */
+.side-foot .nav-row {
+  padding: 0 calc(8px * var(--ui-scale));
+}
+
+/* 底部的「设置」行**不参与**滑动底衬 —— 它在 .side-foot 里，
+   和 .nav 是两个独立的容器，一块底衬没法在两者之间连续移动
+   （中间隔着一条分隔线和 10px 内边距）。
+ 
+   所以这里恢复它自己的选中样式，和主导航行的外观保持一致。
+   代价是：从主导航切到「设置」时，看不到底衬滑过去 ——
+   底衬会停在最后选中的主导航项上。这是有意的取舍：
+   让底衬跨容器飞过去需要把它提到 .sidebar 层级并手动处理坐标，
+   复杂度远超收益。 */
+.side-foot .nav-row.on {
+  background: var(--panel);
+  box-shadow: inset 0 0 0 0.5px var(--line), var(--shadow-sel);
+}
+
+/* 底部行的图标再补 0.5px：.side-foot 的 padding 与滚动区不同，
+   实测墨迹中心偏上 0.67px，比滚动区里的行多 0.3px。 */
+.side-foot .nav-ic {
+  --nav-ic-y: calc(1.75px * var(--ui-scale));
+}
+
+/* ---------------- 设置分类（侧边栏内的折叠子项） ----------------
+
+   设置是一个可展开的父项：选中它时，各分类在它上方展开。
+   这样设置页内部不再需要第二栏导航，窗口只有「侧边栏 + 内容」两级。
+
+   展开动画用 grid-template-rows 0fr → 1fr：
+   它能从 0 动画到「内容实际高度」，不需要在 JS 里量高度，
+   也不会因为字号档位切换而失效。 */
+
+/* 外层只负责高度动画：一行 grid，行高从 0fr 到 1fr 可插值。
+   data-state 由 usePresence 写入：展开播进场，收起先播退场再卸载。
+   两边都用 grid-template-rows，所以「长出来」和「收回去」是同一套几何。 */
+.side-sub {
+  display: grid;
+  grid-template-rows: 1fr;
+  overflow: hidden;
+}
+
+.side-sub[data-state='open'] {
+  animation: side-sub-in 0.18s ease both;
+}
+
+.side-sub[data-state='closed'] {
+  /* 高度和透明度分成两条动画：
+     高度用 ease（快进慢收，像东西被抽走），透明度用 linear 且大部分时间
+     保持在 1 —— 合成一条动画的话，ease 的缓动会让透明度在 40ms 就见底，
+     文字先消失、容器再挤扁，读起来是「先变空」而不是「整块收起」。
+
+     高度用 ease-out 而不是 ease：ease 是「慢起快中慢收」，在 40ms 就掉掉
+     一半以上，看起来像被突然抽走；ease-out 起步就动、后段减速，
+     收缩更均匀，也更像「收起来」而不是「塌下去」。 */
+  animation:
+    side-sub-out 0.16s cubic-bezier(0.32, 0.72, 0.28, 1) both,
+    side-sub-fade 0.16s linear both;
+}
+
+@keyframes side-sub-in {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+  to {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+}
+
+/* 退场：高度从 1fr 回到 0fr，只负责几何 */
+@keyframes side-sub-out {
+  from {
+    grid-template-rows: 1fr;
+  }
+  to {
+    grid-template-rows: 0fr;
+  }
+}
+
+/* 退场：透明度单独一条，只在最后 35% 才开始收。
+   两条动画分开，缓动才不会互相拖累。 */
+@keyframes side-sub-fade {
+  from {
+    opacity: 1;
+  }
+  65% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* 内层放实际内容。min-height: 0 是 0fr 收放能生效的前提：
+   grid 项默认 min-height: auto 会撑住内容高度，动画就收不回去。 */
+.side-sub-inner {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1px * var(--ui-scale));
+  min-height: 0;
+  /* 与父项之间留一点间隔，读起来才像「设置」的下级 */
+  margin-bottom: calc(2px * var(--ui-scale));
+  /* 层级靠缩进表达，缩进量只要「看得出是下级」就够了。
+     之前是 margin 15 + padding 9 = 24px，子项图标几乎对齐到父项文字上，
+     左侧空出一大块，看起来像整体右移而不是缩进。
+     14px 大约是一个图标宽度的 0.8 倍：足够读出层级，又不会让整列偏离。
+
+     不再单独写 padding-left —— 那条 1px 竖线去掉之后，
+     padding 和 margin 在视觉上已经没有区别，两个值合成一个更清楚。 */
+  margin-left: calc(14px * var(--ui-scale));
+}
+
+/* 分类行：比主导航矮一档、字号小一号，并靠左侧缩进表达层级。
+   缩进是关键 —— 没有它，子项和主导航看起来是平级的。 */
+.side-sub-row {
+  display: flex;
+  align-items: center;
+  gap: calc(9px * var(--ui-scale));
+  width: 100%;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 calc(8px * var(--ui-scale));
+  border: none;
+  border-radius: calc(6px * var(--ui-scale));
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(12.5px * var(--ui-scale));
+  text-align: left;
+  white-space: nowrap;
+  cursor: default;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.side-sub-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-sub-row:hover:not(.on) {
+  background: var(--pill);
+  color: var(--text);
+}
+
+/* 选中：与主导航的 .nav-row.on 用同一套标记（卡片底 + 细描边 + 字重），
+   这样「通用」和它上方的「Crew」看起来是同一个层级的选中态，
+   而不是「父项有底、子项只有变色」两套规则。
+   底衬是半透明的，压在「设置」的卡片底上也不会糊成一块。 */
+.side-sub-row.on {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: inset 0 0 0 0.5px var(--line), var(--shadow-sel);
+  font-weight: 500;
+}
+
+/* 深色下子项与父项（「设置」）的 --panel 是同一个色值，
+   两层卡片叠在一起会糊成一块，看不出哪个是选中的分类。
+   子项提亮一档，同时把描边调淡，层级才分得开。
+   这与 .settings__seg-btn.on 在深色下的处理是同一套做法。 */
+.dark .side-sub-row.on {
+  background: #35353a;
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.1), var(--shadow-sel);
+}
+
+.side-sub-row .nav-ic {
+  width: calc(15px * var(--ui-scale));
+  height: calc(15px * var(--ui-scale));
+  --nav-ic-y: calc(1.1px * var(--ui-scale));
+}
+
+.side-sub-row.on .nav-ic {
+  color: var(--mark);
+}
+
+/* 可展开父项右侧的箭头。侧边栏里内容向上展开，顶部标签里向下展开，
+   但两者都遵循同一条规则：展开时朝上、收起时朝下。
+   旋转而不是换图标，这样状态切换是连续的。
+
+   判断依据必须是 aria-expanded 而不是 .on：
+   选中某个分类后父项仍是 .on，但那时点父项是「收起」，
+   箭头跟着 .on 就会在收起状态下仍朝上，与实际状态相反。 */
+.nav-chev {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  opacity: 0.7;
+  transform: rotate(0deg);
+  transition: transform 0.18s ease;
+}
+
+.nav-row[aria-expanded='true'] .nav-chev {
+  transform: rotate(180deg);
+  opacity: 1;
+}
+
+/* 右边缘：拖动改宽度。热区比线宽，但线本身不变 */
+.side-edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: calc(-4px * var(--ui-scale));
+  width: calc(8px * var(--ui-scale));
+  z-index: 1;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* 拖动期间固定光标并禁掉选中，否则会误选文字 */
+body.side-drag,
+body.side-drag * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
+.crew-shell__error {
+  position: fixed;
+  left: 50%;
+  bottom: calc(20px * var(--ui-scale));
+  transform: translateX(-50%);
+  max-width: calc(640px * var(--ui-scale));
+  padding: calc(10px * var(--ui-scale)) calc(16px * var(--ui-scale));
+  border-radius: calc(8px * var(--ui-scale));
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-line);
+  color: var(--danger-fg);
+  font-size: calc(13px * var(--ui-scale));
+  user-select: text;
+}
+
+/* 加载 / 错误占位 */
+.boot {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(12px * var(--ui-scale));
+  min-height: 0;
+  color: var(--muted);
+}
+
+.boot--error h1 {
+  margin: 0;
+  font-size: calc(18px * var(--ui-scale));
+  color: var(--text);
+}
+
+.boot--error p {
+  margin: 0;
+  max-width: calc(560px * var(--ui-scale));
+  text-align: center;
+  user-select: text;
+  word-break: break-word;
+}
+
+.boot--error button {
+  margin-top: calc(4px * var(--ui-scale));
+  padding: calc(9px * var(--ui-scale)) calc(18px * var(--ui-scale));
+  border-radius: calc(8px * var(--ui-scale));
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: #ffffff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* 未实现的功能区占位 */
+.placeholder {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: calc(13px * var(--ui-scale));
+}
+
+/* ---------------- 设置页 ----------------
+
+   分类导航在侧边栏里（「设置」下的折叠子项），这里只渲染选中分类的内容。
+   所以整个窗口只有「侧边栏 + 内容」两级，没有设置页自己的内导航栏。
+
+   三条从 Magpie 借来的规则：
+     1. 顶部用面包屑「设置 / 类别」，不用大标题 + 说明段 ——
+        设置页是工具，标题占三行高度只会把首屏内容挤下去。
+     2. 一个分组是一张卡片，行之间用 0.5px 细线分隔。
+        每行一张独立卡片会让界面碎成一片，扫读时眼睛要不停跳。
+     3. 控件贴右、尺寸紧凑：设置项的名字是主体，控件是配角。
+
+   所有尺寸都乘 --ui-scale，这样字号档位切换时设置页自己也会缩放 ——
+   否则用户把字号调大后，设置页反而成了最小的一块。 */
+
+.settings {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--bg);
+}
+
+/* 内容区：唯一滚动容器，切换分类时滚动位置随面板一起重置 */
+.settings__pane {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+
+/* 内容居中，两侧留白对称。
+   之前是左对齐（侧边栏里当时还有一栏设置分类，居中会在两者间空出一块）；
+   分类移到侧边栏后，左对齐就只剩「右边空 96px、左边贴死」的不平衡。
+
+   限宽取 960px：760px 在 1080 宽的窗口里两侧各留 48px，
+   最大化到 2560 时两侧会空出 900px，内容缩成中间一条。
+   960px 兼顾两种窗口 —— 常规窗口里几乎铺满，
+   宽屏下也仍有余量让控件与文字保持可读的距离。 */
+.settings__inner {
+  max-width: calc(960px * var(--ui-scale));
+  margin: 0 auto;
+  padding: calc(20px * var(--ui-scale)) calc(28px * var(--ui-scale))
+    calc(40px * var(--ui-scale));
+}
+
+/* 面包屑：设置 / 类别。当前层用正文色，父层用灰色 —— 层级靠明度区分，
+   不靠字号，所以两段保持同样大小。 */
+.settings__crumb {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--ui-scale));
+  margin-bottom: calc(18px * var(--ui-scale));
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--muted);
+}
+
+.settings__crumb-sep {
+  opacity: 0.5;
+}
+
+.settings__crumb-cur {
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* 分组之间留出明显间隔，组内的行靠细线分隔 */
+.settings__group {
+  margin-top: calc(22px * var(--ui-scale));
+}
+
+/* 第一个分组紧接面包屑，不需要额外上间距 */
+.settings__group:first-of-type {
+  margin-top: 0;
+}
+
+/* 分组标题：小字、灰色、字距略宽，与正文拉开层级 */
+.settings__gl {
+  margin: 0 0 calc(7px * var(--ui-scale));
+  padding-left: calc(2px * var(--ui-scale));
+  font-size: calc(11.5px * var(--ui-scale));
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+/* 一张卡片装一整组。行之间用相邻选择器画分隔线，
+   第一条不画 —— 否则卡片顶部会多出一道贴边的线。
+
+   这里不能写 overflow: hidden。行本身没有背景（底色在卡片上），
+   圆角不需要靠裁剪维持；而一旦裁剪，行内语言下拉展开的浮层
+   会被整块切掉，只剩第一行露在卡片外面。
+   （浮层是绝对定位的，需要溢出到卡片之外。） */
+.settings__card {
+  border-radius: calc(10px * var(--ui-scale));
+  background: var(--panel);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+
+/* 一行设置：左说明右控件，窄窗口时自动换行 */
+.settings__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(16px * var(--ui-scale)) calc(20px * var(--ui-scale));
+  flex-wrap: wrap;
+  /* 用 min-height 而不是固定高度：英文长说明或大字号时会自然长高。
+     两行都垂直居中，换行后控件才不会吊在顶部。 */
+  min-height: calc(56px * var(--ui-scale));
+  padding: calc(11px * var(--ui-scale)) calc(14px * var(--ui-scale));
+}
+
+.settings__row + .settings__row {
+  border-top: 0.5px solid var(--line-2);
+}
+
+.settings__label {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3px * var(--ui-scale));
+  min-width: 0;
+  flex: 1 1 calc(220px * var(--ui-scale));
+}
+
+.settings__name {
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: 500;
+  color: var(--text);
+}
+
+.settings__desc {
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* 分段控件：几个选项并排，选中项用一块底衬标记。
+   高度 24px、内边距 9px —— 比按钮更小一档，
+   控件是配角，不该和设置项的名字抢注意力。 */
+.settings__seg {
+  display: inline-flex;
+  flex: none;
+  gap: calc(2px * var(--ui-scale));
+  padding: calc(2px * var(--ui-scale));
+  border-radius: calc(7px * var(--ui-scale));
+  background: var(--pill);
+}
+
+.settings__seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(5px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  padding: 0 calc(9px * var(--ui-scale));
+  border: none;
+  border-radius: calc(5px * var(--ui-scale));
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(12px * var(--ui-scale));
+  white-space: nowrap;
+  cursor: default;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.settings__seg-btn:hover:not(.on) {
+  color: var(--text);
+}
+
+/* 选中：白色底衬 + 细描边，靠表面反差而不是加粗 */
+.settings__seg-btn.on {
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 500;
+  box-shadow: inset 0 0 0 0.5px var(--line), 0 1px 2px rgb(0 0 0 / 0.05);
+}
+
+/* 深色下底衬不能是纯白，用比面板亮一档的灰 */
+.dark .settings__seg-btn.on {
+  background: #35353a;
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.1);
+}
+
+/* 键盘可达性：只给键盘焦点画圈，鼠标点击不画 */
+.settings__seg-btn:focus-visible {
+  outline: calc(2px * var(--ui-scale)) solid var(--accent);
+  outline-offset: calc(1px * var(--ui-scale));
+}
+
+/* 分组的脚注。上边距收得比分组间距（22px）小，
+   让它明显依附于上方的卡片，而不是浮在两个分组之间 ——
+   否则读起来像是下一个分组的说明。 */
+.settings__foot {
+  margin: calc(9px * var(--ui-scale)) 0 0;
+  padding-left: calc(2px * var(--ui-scale));
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+/* 脚注之后的下一组要多留一点：脚注已经贴住了上一张卡片，
+   如果下一组还是 22px，脚注就会挤在两块之间，归属变得模糊。 */
+.settings__foot + .settings__group {
+  margin-top: calc(26px * var(--ui-scale));
+}
+
+/* 尚未接入的项：用弱化的胶囊标签占位，而不是禁用控件。
+   禁用控件会让用户以为是坏了，标签直接说明「还没做」。 */
+.settings__pending {
+  flex: none;
+  padding: calc(3px * var(--ui-scale)) calc(9px * var(--ui-scale));
+  border-radius: calc(999px * var(--ui-scale));
+  background: var(--pill);
+  color: var(--muted);
+  font-size: calc(11.5px * var(--ui-scale));
+  white-space: nowrap;
+}
+
+/* 只读的值（版本号、运行时、平台）。
+   用等宽数字：版本号里 0/1/8 宽度不同会让多行值对不齐。 */
+.settings__value {
+  flex: none;
+  color: var(--muted);
+  font-size: calc(12.5px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* 路径值：等宽字体 + 单行省略。
+   路径通常很长，折行会把一行设置撑成三四行，
+   而用户只需要确认「是这个目录」。 */
+.settings__value--path {
+  max-width: 340px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(11.5px * var(--ui-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 设置里的文本输入框，视觉上和分段按钮同一层级。 */
+.settings__input {
+  flex: none;
+  width: 240px;
+  max-width: 100%;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: calc(12.5px * var(--ui-scale));
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.settings__input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.settings__error {
+  flex: none;
+  color: var(--danger-fg);
+  font-size: calc(12px * var(--ui-scale));
+  overflow-wrap: anywhere;
+}
+
+/* 代码示例：等宽、可折行、浅底。
+   不折行会让 curl 命令把整行撑破，而那正是最需要看清的部分。 */
+.settings__code {
+  flex: 1 1 320px;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--fg-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 快捷键：几个 kbd 并排，等宽字体 + 细描边模拟键帽 */
+.settings__keys {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: calc(4px * var(--ui-scale));
+}
+
+.settings__kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  padding: 0 calc(6px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  background: var(--panel);
+  box-shadow: inset 0 0 0 0.5px var(--line), 0 1px 0 var(--line);
+  color: var(--text);
+  font-family: inherit;
+  font-size: calc(11.5px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+}
+
+/* 深色下键帽底衬要比面板亮一档，否则和背景糊在一起 */
+.dark .settings__kbd {
+  background: #35353a;
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.1), 0 1px 0 rgb(0 0 0 / 0.4);
+}
+
+.settings__kbd-sep {
+  color: var(--muted);
+  font-size: calc(11px * var(--ui-scale));
+}

@@ -1,0 +1,351 @@
+/* 新建运行面板。
+ *
+ * 用现有的 --bg / --text / --border / --accent 变量，
+ * 不引入新的颜色体系 —— 深色模式自动跟随。
+ */
+
+.newrun {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px 0 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.newrun__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.newrun__title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.newrun__close {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-2);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.newrun__close:hover {
+  background: var(--border);
+  color: var(--text);
+}
+
+/* 环境提示条：路径 + 若干标签。
+   标签用文字而不是图标：git / 非 git / 无提交 这三件事的差别
+   需要读清楚，图标表达不了。 */
+.newrun__env {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.newrun__env-path {
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--fg-2);
+}
+
+.newrun__env-tag {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--border);
+  color: var(--fg-2);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.newrun__env-tag--ok {
+  background: rgb(16 185 129 / 0.14);
+  color: #047857;
+}
+
+.newrun__env-tag--warn {
+  background: rgb(245 158 11 / 0.16);
+  color: #b45309;
+}
+
+@media (prefers-color-scheme: dark) {
+  .newrun__env-tag--ok {
+    color: #34d399;
+  }
+  .newrun__env-tag--warn {
+    color: #fbbf24;
+  }
+}
+
+.newrun__field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.newrun__field--grow {
+  flex: 1 1 auto;
+}
+
+.newrun__row {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+}
+
+.newrun__label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-2);
+}
+
+.newrun__input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.newrun__input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.newrun__textarea {
+  resize: vertical;
+  min-height: 64px;
+  line-height: 1.5;
+}
+
+.newrun__input--half {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.newrun__input--name {
+  flex: 1 1 auto;
+}
+
+.newrun__input--role {
+  flex: 0 0 88px;
+}
+
+.newrun__tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.newrun__tasks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.newrun__add {
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.newrun__add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 单个任务卡：白底、细边、内部纵向排。
+   和 crew 卡片的视觉语言一致（都是「一块内容」），
+   但更紧凑 —— 这里是表单，不是状态展示。 */
+.newrun__task {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.newrun__task-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.newrun__remove {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-2);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.newrun__remove:hover {
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+}
+
+.newrun__deps {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.newrun__deps-label {
+  color: var(--fg-2);
+}
+
+.newrun__deps-empty {
+  color: var(--fg-2);
+  opacity: 0.7;
+}
+
+.newrun__dep {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.newrun__hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+/* 校验问题：红色，逐条列出。
+   用列表而不是一句话：环、悬空依赖、重名可能同时存在，
+   拼成一句会难读。 */
+.newrun__problems {
+  margin: 0;
+  padding: 9px 12px 9px 28px;
+  border-radius: 9px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-line);
+  color: var(--danger-fg);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.newrun__error {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-line);
+  color: var(--danger-fg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.newrun__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  padding-top: 4px;
+}
+
+.newrun__btn {
+  padding: 7px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, transform 90ms ease;
+}
+
+.newrun__btn:hover:not(:disabled) {
+  background: var(--border);
+}
+
+.newrun__btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.newrun__btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.newrun__btn--primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: #fff;
+}
+
+.newrun__btn--primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  background: var(--accent);
+}
+
+/* crew 视图上方的工具条，目前只有一个「新建运行」按钮。
+   它和内容区同宽居中，跟树对齐。 */
+.crew-shell__bar {
+  display: flex;
+  justify-content: flex-end;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 4px 0 8px;
+}
+
+.crew-shell__new {
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, transform 90ms ease;
+}
+
+.crew-shell__new:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.crew-shell__new:active {
+  transform: scale(0.97);
+}
+
