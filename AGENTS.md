@@ -44,7 +44,7 @@ task build
 task build DEVTOOLS=false
 ```
 
-CI (`.github/workflows/ci.yml`) runs frontend typecheck/build, `go build .`, `go vet .`, and `go test -run '^$' .` on pull requests and pushes to `main`. It is advisory (not a required branch check).
+CI (`.github/workflows/ci.yml`) runs frontend typecheck/build, `go build .`, `go vet .`, and `go test -run '^$' .` on pull requests and pushes to `main`. It is advisory (not a required branch check). The repository uses SHA-256 Git objects, so CI configures `init.defaultObjectFormat=sha256` before `actions/checkout`.
 
 ## Repository Governance
 
