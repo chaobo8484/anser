@@ -16,11 +16,16 @@ concurrency:
 jobs:
   build-and-typecheck:
     name: Build and typecheck
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - name: Use SHA-256 Git object format
         run: git config --global init.defaultObjectFormat sha256
+
+      - name: Install Linux GUI dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
 
       - uses: actions/checkout@v4
 
