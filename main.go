@@ -3,68 +3,114 @@ package main
 import (
 	"embed"
 	"log"
-	"os"
+	"sync/atomic"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-// frontend/dist 下的构建产物会被嵌入到二进制里。
+// Build artifacts under frontend/dist are embedded into the binary.
+//
 //go:embed all:frontend/dist
 var assets embed.FS
 
+// mainWin is the primary app window, used by services such as opening the
+// native Wails DevTools window.
+var mainWin atomic.Pointer[application.WebviewWindow]
+
 func main() {
-	// 窗口状态要在创建窗口之前读到，那时前端还没跑起来，
-	// 所以不能放在 localStorage 或前端服务里。
+	// Window state must be read before creating the window, while the frontend
+	// is not running yet, so it cannot live in localStorage or a frontend service.
 	keeper := &windowKeeper{store: newWindowStore()}
 
-	// crew 服务要在这里持有实例引用：网关和它共用同一个实例，
-	// 否则通过 HTTP 发起的运行不会出现在界面的项目列表里。
+	// The crew service must hold the instance reference here: the gateway shares
+	// the same instance, otherwise runs started over HTTP would not appear in the UI's project list.
 	crew := NewCrewService()
 
+	// The chat service holds the long-lived ACP session (an opencode subprocess).
+	// Keep a reference: close it explicitly on exit, otherwise orphan processes remain.
+	chat := NewChatService()
+
+	/* Workspace: which directory agents work in.
+	 *
+	 * Must be created after both chat and crew — its constructor aligns the two
+	 * services to the same directory. Previously chat and crew each managed their
+	 * own workdir, so changing it in settings affected crew while chat stayed in the install directory. */
+	workspace := NewWorkspaceService(chat, crew)
+
+	// Built-in canvas terminals: real PTY sessions streamed to xterm.js.
+	terminals := NewTerminalService()
+
+	// Single-instance lock: after closing the window, Anser stays in the tray, so launching
+	// again from the desktop/Start menu must not start a second process competing for the same
+	// WebView2 user data directory (otherwise WebView2 controller creation fails and the app
+	// crashes on launch); instead bring the existing window to the front.
 	app := application.New(application.Options{
 		Name:        "Anser",
 		Description: "Anser desktop app",
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: "com.anser.app",
+			OnSecondInstanceLaunch: func(_ application.SecondInstanceData) {
+				if w := mainWin.Load(); w != nil {
+					w.Show()
+					w.UnMinimise()
+					w.Focus()
+				}
+			},
+		},
 		Services: []application.Service{
 			application.NewService(&AppService{}),
 			application.NewService(crew),
-			application.NewService(NewChatService()),
+			application.NewService(chat),
+			application.NewService(workspace),
+			application.NewService(terminals),
+			application.NewService(&WebPreviewService{}),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
 		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: true,
+			// Closing the window does not quit: the main window hides to the tray, and Crew / ACP sessions keep running.
+			// Actual quit goes through "Quit Anser" in the tray menu (see tray.go).
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
 		Windows: application.WindowsOptions{
-			// 设 WAILS_DEBUG_PORT 环境变量即可开放 CDP 调试端口，
-			// 之后用浏览器打开 http://127.0.0.1:<端口> 或 chrome://inspect 接入。
-			// 默认不开启，避免生产环境留下开放端口。
+			// Same as above: do not end the process when the last window is hidden.
+			DisableQuitOnLastWindowClosed: true,
+			// Setting WAILS_DEBUG_PORT opens a CDP debug port; then connect via
+			// http://127.0.0.1:<port> in a browser or chrome://inspect.
+			// Off by default to avoid leaving an open port in production.
 			AdditionalBrowserArgs: debugArgs(),
+		},
+		Linux: application.LinuxOptions{
+			DisableQuitOnLastWindowClosed: true,
 		},
 	})
 
-	// 屏幕信息在 app 建好之后才有，越界校验要用到它。
+	// Screen info is only available after the app is created; bounds checks need it.
 	keeper.app = app
-	// 后台 goroutine 发事件需要全局句柄。
+	// Background goroutines need a global handle to emit events.
 	appRef = app
 
-	// 启动 HTTP 网关。
-	//
-	// 端口用 0（随机）：固定端口会和用户机器上别的服务撞，
-	// 而撞了之后的报错对用户毫无意义。实际地址通过日志和
-	// 前端可读的服务暴露出去。
-	//
-	// 启动失败不阻塞应用：网关是「让外部能触发」的附加能力，
-	// 界面本身不依赖它。失败时打日志，用户仍能用界面。
-	gateway = NewGateway(crew, "127.0.0.1:0")
-	if addr, err := gateway.Start(); err != nil {
-		log.Printf("HTTP 网关未启动: %v", err)
-		gateway = nil
-	} else {
-		log.Printf("HTTP 网关已启动: %s", addr)
-	}
+	/* Load the persisted agent model catalog into memory.
+	 *
+	 * Must run before WarmUp: WarmUp pre-warms three agents concurrently, and restoring the cache
+	 * first lets them all hit the cache without starting a process — otherwise every restart has
+	 * to probe again (Codex alone takes 16 seconds). */
+	restoreCatalogCache()
 
-	// 恢复上次关闭时的尺寸与位置；没有记录时用默认尺寸居中。
+	/* Pre-warm the chat page's query connection and model catalog, but wait until the first
+	 * window has rendered.
+	 *
+	 * Previously this was called right before app.Run: WarmUp would spawn opencode processes and
+	 * model probes for three agents (Claude, Codex) concurrently, competing with WebView2 window
+	 * initialization. Measured Crew first paint (from process start to CrewSnapshot returning)
+	 * was dragged from ~2.4s to 2.8–3.5s. Moving warm-up to a background timer 4 seconds later
+	 * stops it competing with first paint, and by the time the user really opens Build, warm-up
+	 * is already done. */
+	time.AfterFunc(4*time.Second, chat.WarmUp)
+
+	// Restore the size and position from last close; if none, use default size and center.
 	width, height, startPos, posX, posY, startState := keeper.initialOptions()
 
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -74,43 +120,50 @@ func main() {
 		InitialPosition:  startPos,
 		X:                posX,
 		Y:                posY,
-		MinWidth:         720,
-		MinHeight:        480,
+		MinWidth:         minWindowWidth,
+		MinHeight:        minWindowHeight,
 		StartState:       startState,
 		BackgroundColour: application.NewRGB(255, 255, 255),
 		URL:              "/",
-		// 无边框：系统标题栏（图标 + 文字 + 三个按钮）整体移除，
-		// 改由前端自绘右上角的窗口控制按钮。
+		// Frameless: the system title bar (icon + text + three buttons) is removed entirely,
+		// and the frontend draws its own window controls in the top-right corner.
 		Frameless: true,
 		Windows: application.WindowsWindow{
 			Theme: application.Light,
-			// 保留系统绘制的圆角与阴影，无边框窗口才不会变成一块生硬的矩形。
+			// Keep OS-drawn rounded corners and shadow so the frameless window is not a harsh rectangle.
 			DisableFramelessWindowDecorations: false,
-			// 让 CSS 的 app-region: drag 生效，前端自绘的标题栏才能拖动窗口。
+			// Enable CSS app-region: drag so the frontend-drawn title bar can drag the window.
 			NonClientRegionSupport: true,
 		},
-		// DevTools 能否使用由构建标签在编译期决定：
-		// 必须用 DEVTOOLS=true 构建（见 build/windows/Taskfile.yml）。
-		// 不带该标签时，Wails 会编译进 webview_window_windows_production.go，
-		// 其中 enableDevTools 硬编码返回 false，此字段与下面的快捷键都不生效。
+		// DevTools availability is decided at compile time by build tags:
+		// must build with DEVTOOLS=true (see build/windows/Taskfile.yml).
+		// Without that tag, Wails compiles webview_window_windows_production.go,
+		// where enableDevTools is hard-coded to return false, so this field and the shortcuts below have no effect.
 		DevToolsEnabled: true,
 	})
+	mainWin.Store(win)
 
-	// 挂上尺寸/位置跟踪与关闭时落盘。
+	// Attach size/position tracking and persist on close.
 	keeper.attach(win)
 
-	// Wails v3 没有内置 DevTools 快捷键，需要显式绑定。
-	for _, accel := range []string{"F12", "Ctrl+Shift+I"} {
-		app.KeyBinding.Add(accel, func(w application.Window) {
-			w.OpenDevTools()
-		})
-	}
+	// Tray + "close window without quitting": the close button only hides the window; Crew / ACP sessions keep running.
+	setupBackgroundMode(app, win, keeper)
 
-	// 退出前关掉网关，避免端口残留到进程真正结束之后。
+	// Anser's own DevTools use Wails' default separate native DevTools window.
+	// F12 is routed by the frontend so it only targets the attached page
+	// DevTools while operating a web node and opens the app DevTools otherwise;
+	// Ctrl+Shift+I always opens the native app DevTools window.
+	app.KeyBinding.Add("Ctrl+Shift+I", func(w application.Window) {
+		w.OpenDevTools()
+	})
+
+	// Close ACP sessions and terminals before exit so subprocesses do not outlive the app.
 	defer func() {
-		if gateway != nil {
-			_ = gateway.Stop()
-		}
+		// Close ACP sessions. Otherwise opencode subprocesses outlive the main window,
+		// leaving a pile of leftovers in Task Manager.
+		chat.Close()
+		terminals.CloseAll()
+		flushWebCookies()
 	}()
 
 	if err := app.Run(); err != nil {
@@ -118,13 +171,9 @@ func main() {
 	}
 }
 
-// debugArgs 在设置了 WAILS_DEBUG_PORT 时返回 CDP 端口参数。
-// 这是不依赖 DevTools 窗口也能调试的兜底方案：某些环境下
-// WebView2 无法弹出独立调试窗口，但 CDP 端口始终可用。
+// debugArgs configures the WebView2 browser for the in-canvas DevTools panel:
+// a loopback CDP port is chosen automatically (or taken from WAILS_DEBUG_PORT)
+// and the local proxy origin is allowed to connect to it.
 func debugArgs() []string {
-	port := os.Getenv("WAILS_DEBUG_PORT")
-	if port == "" {
-		return nil
-	}
-	return []string{"--remote-debugging-port=" + port}
+	return webDevToolsBrowserArgs()
 }

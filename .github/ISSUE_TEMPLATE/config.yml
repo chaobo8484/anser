@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Known bugs
+    url: https://github.com/chaobo8484/anser/issues?q=is%3Aissue+is%3Aopen+label%3Abug
+    about: Check whether the bug is already reported before filing a new issue.
+  - name: Report a security vulnerability
+    url: https://github.com/chaobo8484/anser/security/advisories/new
+    about: Report exploitable security issues privately. Do not open a public issue.

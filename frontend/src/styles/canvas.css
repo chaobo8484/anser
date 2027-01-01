@@ -1,0 +1,4086 @@
+/* Canvas page: empty infinite canvas with a camera-driven dot grid. */
+.canvas-page {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  /* `clip` (instead of a scroll container) prevents focus/scroll-anchoring
+     from scrolling the canvas when inputs, iframes or the DevTools panel take
+     focus; otherwise the whole stage silently shifts relative to the pointer. */
+  overflow: clip;
+  background-color: var(--canvas-custom-bg, var(--canvas-bg));
+  touch-action: none;
+  user-select: none;
+  cursor: default;
+}
+
+/* Dot grid lives on its own composited layer and is moved with transform so
+   panning/zooming never repaints the viewport or the nodes above it. */
+.canvas-page__grid {
+  position: absolute;
+  inset: -96px;
+  z-index: 0;
+  pointer-events: none;
+  background-image: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--muted) 38%, transparent) 1px,
+    transparent 1.3px
+  );
+  background-position: 96px 96px;
+  background-repeat: repeat;
+  will-change: transform;
+}
+
+.canvas-page[data-grid='off'] .canvas-page__grid {
+  display: none;
+}
+
+.canvas-page[data-placing] {
+  cursor: crosshair;
+}
+
+.canvas-page[data-tool='pan'] {
+  cursor: grab;
+}
+
+.canvas-page[data-panning] {
+  cursor: grabbing;
+}
+
+.canvas-page__stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  transform-origin: 0 0;
+  /* Promote the whole stage only while the camera is panning/zooming so big
+     iframes and many nodes move on their own compositor layer without
+     repainting. The class is removed when the camera settles so text
+     re-rasterises sharply. */
+}
+
+.canvas-page__stage.is-camera-moving {
+  will-change: transform;
+  /* Skip hover hit-testing inside iframes/terminals while the camera is moving. */
+  pointer-events: none;
+}
+
+/* Hand tool pans the canvas even when starting on a node, toolbar inside a
+   node, workspace or other canvas component; those components don't receive
+   the pointer event in pan mode. */
+.canvas-page[data-tool='pan'] .canvas-page__stage,
+.canvas-page[data-tool='pan'] .canvas-page__stage * {
+  pointer-events: none !important;
+}
+
+/* Pause decorative CSS animations inside cards while panning/zooming so the
+   compositor stays responsive; they resume from the same frame when settled. */
+.canvas-page__stage.is-camera-moving .canvas-text *,
+.canvas-page__stage.is-camera-moving .canvas-text,
+.canvas-page__stage.is-camera-moving .canvas-workspace * {
+  animation-play-state: paused !important;
+}
+
+/* The canvas wrapper must not scroll; the viewport handles its own gestures.
+   Rounded corners separate the canvas surface from the title bar and sidebar. */
+.crew-shell--canvas {
+  overflow: hidden;
+  border-radius: calc(14px * var(--ui-scale));
+  background-color: var(--canvas-custom-bg, var(--canvas-bg));
+}
+
+/* Empty-canvas hint: avoids a blank white first open and offers quick starts. */
+.canvas-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.canvas-empty__icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: color-mix(in oklab, var(--accent) 10%, transparent);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 18%, transparent);
+}
+
+.canvas-empty__title {
+  margin: 0;
+  font-family: var(--canvas-title-font);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.canvas-empty__hint {
+  margin: 0;
+  max-width: 340px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.canvas-empty__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 6px;
+  pointer-events: auto;
+}
+
+.canvas-empty__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--canvas-sizes-bg);
+  color: var(--canvas-sizes-fg);
+  box-shadow: 0 0 0 1px var(--canvas-sizes-hair), var(--canvas-sizes-shadow);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.canvas-empty__btn:hover {
+  color: var(--text);
+  background: var(--canvas-sizes-hover);
+}
+
+.canvas-empty__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---- Text nodes (freym-style title + paper note) ---------------------- */
+
+.canvas-page {
+  --canvas-title-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI',
+    'Microsoft YaHei', sans-serif;
+  --canvas-mono: ui-monospace, SFMono-Regular, 'Cascadia Mono', Consolas,
+    'Segoe UI Mono', Menlo, monospace;
+  /* Shared world-space header height for web and terminal cards. */
+  --canvas-node-header-height: 54.84px;
+  --canvas-note-bg: #fbf7ec;
+  --canvas-note-text: #232323;
+  --canvas-note-dim: #6e6e6e;
+  --canvas-note-hair: rgba(0, 0, 0, 0.06);
+  --canvas-note-code: rgba(0, 0, 0, 0.06);
+  --canvas-sizes-bg: #ffffff;
+  --canvas-sizes-fg: #55555f;
+  --canvas-sizes-hover: #f4f4f4;
+  --canvas-sizes-on-bg: #232323;
+  --canvas-sizes-on-fg: #ffffff;
+  --canvas-sizes-hair: #e7e7eb;
+  --canvas-sizes-shadow: 0 1px 2px rgb(16 24 40 / 0.08);
+  --canvas-note-shadow:
+    0 1px 2px rgb(16 24 40 / 0.04),
+    0 4px 12px rgb(16 24 40 / 0.07);
+}
+
+.dark .canvas-page {
+  --canvas-note-bg: #352f27;
+  --canvas-note-text: #f5efe3;
+  --canvas-note-dim: #c4bba9;
+  --canvas-note-hair: rgba(255, 255, 255, 0.11);
+  --canvas-note-code: rgba(255, 255, 255, 0.1);
+  --canvas-sizes-bg: #141416;
+  --canvas-sizes-fg: #b4b4bc;
+  --canvas-sizes-hover: #1b1b1e;
+  --canvas-sizes-on-bg: #ededf0;
+  --canvas-sizes-on-fg: #141416;
+  --canvas-sizes-hair: #27272c;
+  --canvas-sizes-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+  --canvas-note-shadow:
+    0 1px 2px rgb(0 0 0 / 0.22),
+    0 6px 16px rgb(0 0 0 / 0.22);
+}
+
+/* Double-click quick-create menu. */
+.canvas-quick-menu {
+  position: absolute;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 164px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line),
+    0 1px 2px rgb(0 0 0 / 6%),
+    0 6px 18px rgb(0 0 0 / 12%);
+  transform-origin: top left;
+  animation: canvas-quick-menu-in 0.14s var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.dark .canvas-quick-menu {
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 10%),
+    0 2px 6px rgb(0 0 0 / 30%),
+    0 10px 26px rgb(0 0 0 / 36%);
+}
+
+.canvas-quick-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--canvas-title-font);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.canvas-quick-menu__item svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.canvas-quick-menu__item:hover {
+  background: color-mix(in oklab, var(--text) 7%, transparent);
+}
+
+.canvas-quick-menu__sep {
+  height: 0.5px;
+  margin: 3px 6px;
+  background: var(--line-2);
+}
+
+@keyframes canvas-quick-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-quick-menu {
+    animation: none;
+  }
+}
+
+/* Bottom-left toolbar row: zoom controls with undo/redo pill to their right. */
+.canvas-zoombar {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.canvas-zoombar .sz-zoom {
+  position: static;
+  left: auto;
+  bottom: auto;
+  right: auto;
+}
+
+/* Right-edge plugin entry: a screen-constant pill above the canvas. */
+.canvas-plugin-dock {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  z-index: 8;
+  transform: translateY(-50%);
+}
+
+.canvas-plugin-dock .canvas-plugin-entry {
+  position: static;
+  left: auto;
+  bottom: auto;
+  right: auto;
+  flex-direction: column;
+}
+
+.canvas-history .sz-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* Selected tool buttons use the app's theme accent colour. */
+.canvas-tools .sz-icon-btn.is-active,
+.canvas-zoombar .sz-icon-btn.is-active {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.canvas-tools .sz-icon-btn.is-active:hover,
+.canvas-zoombar .sz-icon-btn.is-active:hover {
+  background: color-mix(in oklab, var(--accent) 20%, transparent);
+  color: var(--accent);
+}
+
+/* Add-node toolbar reuses the .sz-zoom pill material. It is a direct child of
+   the unzoomed viewport, so these offsets stay screen-constant at any zoom.
+   Every anchor uses left/top percentages plus a translate, never `auto`, so
+   moving between any two of the eight docks animates smoothly. */
+.canvas-tools {
+  /* Base dock offset and the fully hidden offset toward the anchored edge.
+     The enter/exit animations interpolate between these two per position. */
+  --tools-base: translate(12px, 12px);
+  --tools-hidden: translate(calc(-100% - 12px), calc(-100% - 12px));
+  top: 0;
+  bottom: auto;
+  left: 0;
+  right: auto;
+  transform: var(--tools-base);
+  transition:
+    top 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    left 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Edge centres. */
+.canvas-tools--top {
+  --tools-base: translate(-50%, 12px);
+  --tools-hidden: translate(-50%, calc(-100% - 12px));
+  top: 0;
+  left: 50%;
+}
+
+.canvas-tools--bottom {
+  --tools-base: translate(-50%, calc(-100% - 12px));
+  --tools-hidden: translate(-50%, 12px);
+  top: 100%;
+  left: 50%;
+}
+
+.canvas-tools--left {
+  --tools-base: translate(12px, -50%);
+  --tools-hidden: translate(calc(-100% - 12px), -50%);
+  top: 50%;
+  left: 0;
+  flex-direction: column;
+}
+
+.canvas-tools--right {
+  --tools-base: translate(calc(-100% - 12px), -50%);
+  --tools-hidden: translate(12px, -50%);
+  top: 50%;
+  left: 100%;
+  flex-direction: column;
+}
+
+/* The operation toolbar and the agent launcher are bound as one centered
+   group; each keeps its own .sz-zoom/.canvas-tools pill material. */
+.canvas-tools-group {
+  --tools-base: translate(12px, 12px);
+  --tools-hidden: translate(calc(-100% - 12px), calc(-100% - 12px));
+  position: absolute;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  top: 0;
+  bottom: auto;
+  left: 0;
+  right: auto;
+  transform: var(--tools-base);
+  transition:
+    top 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    left 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.canvas-tools-group--top {
+  --tools-base: translate(-50%, 12px);
+  --tools-hidden: translate(-50%, calc(-100% - 12px));
+  align-items: center;
+  top: 0;
+  left: 50%;
+}
+
+.canvas-tools-group--bottom {
+  --tools-base: translate(-50%, calc(-100% - 12px));
+  --tools-hidden: translate(-50%, 12px);
+  align-items: center;
+  top: 100%;
+  left: 50%;
+}
+
+.canvas-tools-group--left {
+  --tools-base: translate(12px, -50%);
+  --tools-hidden: translate(calc(-100% - 12px), -50%);
+  align-items: flex-start;
+  top: 50%;
+  left: 0;
+}
+
+.canvas-tools-group--right {
+  --tools-base: translate(calc(-100% - 12px), -50%);
+  --tools-hidden: translate(12px, -50%);
+  align-items: flex-end;
+  top: 50%;
+  left: 100%;
+}
+
+.canvas-tools-group > .canvas-tools {
+  position: static;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  z-index: auto;
+  transform: none;
+  transition: none;
+  animation: none;
+}
+
+.canvas-tools-group[data-state='open'][data-animate] {
+  animation: canvas-tools-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.canvas-tools-group[data-state='closed'] {
+  pointer-events: none;
+  animation: canvas-tools-out 0.2s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+/* Corners (top-left is the base rule above). */
+.canvas-tools--top-right {
+  --tools-base: translate(calc(-100% - 12px), 12px);
+  --tools-hidden: translate(12px, calc(-100% - 12px));
+  top: 0;
+  left: 100%;
+}
+
+.canvas-tools--bottom-left {
+  --tools-base: translate(12px, calc(-100% - 12px));
+  --tools-hidden: translate(calc(-100% - 12px), 12px);
+  top: 100%;
+  left: 0;
+}
+
+.canvas-tools--bottom-right {
+  --tools-base: translate(calc(-100% - 12px), calc(-100% - 12px));
+  --tools-hidden: translate(12px, 12px);
+  top: 100%;
+  left: 100%;
+}
+
+/* Slide out toward the anchored edge when entering web interaction, and slide
+   back in when leaving it. `usePresence` keeps the element mounted for the exit.
+   The open animation only runs once interaction has hidden the toolbar before,
+   so a fresh mount (switching views) does not start offset and slide in. */
+.canvas-tools[data-state='open'][data-animate] {
+  animation: canvas-tools-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.canvas-tools[data-state='closed'] {
+  pointer-events: none;
+  animation: canvas-tools-out 0.2s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes canvas-tools-in {
+  from {
+    opacity: 0;
+    transform: var(--tools-hidden);
+  }
+  to {
+    opacity: 1;
+    transform: var(--tools-base);
+  }
+}
+
+@keyframes canvas-tools-out {
+  from {
+    opacity: 1;
+    transform: var(--tools-base);
+  }
+  to {
+    opacity: 0;
+    transform: var(--tools-hidden);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-tools[data-state='open'],
+  .canvas-tools[data-state='closed'],
+  .canvas-tools-group[data-state='open'],
+  .canvas-tools-group[data-state='closed'],
+  .canvas-tools-group > .canvas-tools {
+    animation: none;
+  }
+}
+
+.canvas-text {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 10px;
+  cursor: default;
+  /* Isolate each node's layout/style work so editing or moving one node
+     cannot trigger style/layout recalculation for its siblings. */
+  contain: layout style;
+}
+
+/* `contain: layout` makes every node its own stacking context, so the floating
+   pill's z-index cannot escape it. Lift the node that owns a pill above its
+   siblings (and canvas chrome) so the pill always stays on the top layer. */
+.canvas-text:has(> .canvas-tool),
+.canvas-text:has(> .canvas-tool-shelf) {
+  z-index: 40;
+}
+
+.canvas-text.selected {
+  box-shadow: 0 0 0 calc(1.5px * var(--canvas-inv, 1)) var(--accent);
+}
+
+/* Titles draw their selection ring outside the text body with a clear gap,
+   so it never collides with the text selection highlight while editing.
+   A pseudo-element keeps both the gap and the corner radius screen-constant
+   at every zoom level. */
+.canvas-title.selected {
+  box-shadow: none;
+}
+
+.canvas-title.selected::after {
+  content: '';
+  position: absolute;
+  inset: calc(-8px * var(--canvas-inv, 1));
+  border: calc(1.5px * var(--canvas-inv, 1)) solid var(--accent);
+  border-radius: calc(12px * var(--canvas-inv, 1));
+  pointer-events: none;
+}
+
+/* ---- Title ---- */
+
+.canvas-title {
+  width: max-content;
+  font-size: 64px;
+  color: var(--canvas-color-light, var(--text));
+  transition:
+    font-size 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.18s ease;
+}
+
+.dark .canvas-title {
+  color: var(--canvas-color-dark, var(--canvas-color-light, var(--text)));
+}
+
+/* Notion-style semantic text colours: stored as light colours and resolved
+   through theme-specific CSS variables so dark mode adapts automatically. */
+.canvas-page .canvas-text-color {
+  color: var(--canvas-color-light);
+}
+
+.dark .canvas-page .canvas-text-color {
+  color: var(--canvas-color-dark, var(--canvas-color-light));
+}
+
+.canvas-title.resizing {
+  transition: none;
+}
+
+.canvas-title__wrap {
+  position: relative;
+}
+
+.canvas-title__body,
+.canvas-title__editor {
+  margin: 0;
+  padding: 0.125em 0.0625em;
+  box-sizing: border-box;
+  color: inherit;
+  font-family: var(--canvas-title-font);
+  font-optical-sizing: auto;
+  font-size: inherit;
+  line-height: 1.12;
+  font-weight: 500;
+  /* No negative letter-spacing: its trailing space after the last glyph made
+     the editing caret (and width) overlap the final character at large sizes. */
+  letter-spacing: normal;
+  white-space: pre;
+  overflow-wrap: normal;
+  font-kerning: normal;
+  /* Title lines sit centred on the node's horizontal centreline. */
+  text-align: center;
+}
+
+.canvas-title__editor {
+  min-width: 1em;
+  outline: none;
+  background: transparent;
+  overflow: visible;
+  user-select: text;
+  cursor: text;
+}
+
+.canvas-title__editor b,
+.canvas-note__editor b {
+  font-weight: 800;
+  -webkit-text-stroke: 0.02em currentColor;
+}
+
+.canvas-title__editor i,
+.canvas-note__editor i {
+  font-style: italic;
+}
+
+.canvas-title__editor u,
+.canvas-note__editor u {
+  text-decoration: underline;
+  text-underline-offset: 0.12em;
+}
+
+.canvas-title__editor s,
+.canvas-note__editor s {
+  text-decoration: line-through;
+}
+
+/* Formatted title: Markdown paragraphs keep explicit line breaks. */
+.canvas-title__body p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.canvas-title__body strong,
+.canvas-note__body strong,
+.canvas-note__body b,
+.canvas-note__editor strong,
+.canvas-note__editor b {
+  font-weight: 800;
+  /* CJK fallback fonts only ship a 700 face; a hairline stroke gives bold text
+     noticeably more weight without changing metrics. */
+  -webkit-text-stroke: 0.02em currentColor;
+}
+
+.canvas-title__body em,
+.canvas-note__body em {
+  font-style: italic;
+}
+
+.canvas-title__body del,
+.canvas-note__body del {
+  text-decoration: line-through;
+}
+
+.canvas-title__body u,
+.canvas-note__body u {
+  text-decoration: underline;
+  text-underline-offset: 0.12em;
+}
+
+/* Highlighter-pen background for ==highlighted== spans. */
+.canvas-title__body mark,
+.canvas-title__editor mark,
+.canvas-note__body mark,
+.canvas-note__editor mark {
+  color: inherit;
+  background: linear-gradient(
+    180deg,
+    transparent 10%,
+    var(
+        --hl-bg,
+        color-mix(in oklab, var(--hl-color, #fde047) 62%, transparent)
+      )
+      10%,
+    var(
+        --hl-bg,
+        color-mix(in oklab, var(--hl-color, #fde047) 62%, transparent)
+      )
+      90%,
+    transparent 90%
+  );
+  padding: 0 0.08em;
+  margin: 0 -0.02em;
+  border-radius: 0.08em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.canvas-highlight--yellow {
+  --hl-color: #fde047;
+}
+.canvas-highlight--green {
+  --hl-color: #86efac;
+}
+.canvas-highlight--blue {
+  --hl-color: #7dd3fc;
+}
+.canvas-highlight--pink {
+  --hl-color: #f9a8d4;
+}
+.canvas-highlight--purple {
+  --hl-color: #d8b4fe;
+}
+.canvas-highlight--orange {
+  --hl-color: #fdba74;
+}
+.canvas-highlight--red {
+  --hl-color: #fca5a5;
+}
+.canvas-highlight--gray {
+  --hl-color: #cbd5e1;
+}
+
+/* Dark mode uses Notion-style tinted highlight backgrounds while text keeps
+   the theme/adaptive colour, so purple and the other accents stay readable. */
+.dark .canvas-highlight--yellow {
+  --hl-bg: rgb(250 204 21 / 0.28);
+}
+.dark .canvas-highlight--green {
+  --hl-bg: rgb(34 197 94 / 0.28);
+}
+.dark .canvas-highlight--blue {
+  --hl-bg: rgb(56 189 248 / 0.28);
+}
+.dark .canvas-highlight--pink {
+  --hl-bg: rgb(236 72 153 / 0.3);
+}
+.dark .canvas-highlight--purple {
+  --hl-bg: rgb(168 85 247 / 0.34);
+}
+.dark .canvas-highlight--orange {
+  --hl-bg: rgb(249 115 22 / 0.3);
+}
+.dark .canvas-highlight--red {
+  --hl-bg: rgb(239 68 68 / 0.3);
+}
+.dark .canvas-highlight--gray {
+  --hl-bg: rgb(148 163 184 / 0.26);
+}
+
+/* Highlighter tool: main button applies the current colour, caret opens palette. */
+.canvas-hl-wrap {
+  align-items: center;
+}
+
+.canvas-hl-btn {
+  position: relative;
+}
+
+.canvas-hl-strip {
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  bottom: 3px;
+  height: 3px;
+  border-radius: 2px;
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.12);
+  pointer-events: none;
+}
+
+.canvas-hl-pop {
+  left: 0;
+  min-width: 116px;
+}
+
+.canvas-hl-grid {
+  grid-template-columns: repeat(4, 20px);
+}
+
+.canvas-hl-dot {
+  display: grid;
+  place-items: center;
+  color: #1f2937;
+}
+
+.canvas-hl-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--canvas-sizes-fg, var(--text));
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.canvas-hl-clear:hover {
+  background: var(--canvas-sizes-hover);
+}
+
+/* ---- Canvas terminal (PTY + xterm) ---- */
+
+.canvas-terminal {
+  --canvas-terminal-scale: 1;
+  border-radius: calc(10px * var(--canvas-terminal-scale, 1));
+}
+
+.canvas-terminal.selected {
+  box-shadow: 0 0 0 calc(1.5px * var(--canvas-inv, 1)) var(--accent);
+}
+
+.canvas-terminal__card {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: calc(10px * var(--canvas-terminal-scale, 1));
+  background: #0b0d11;
+  color: #d7dde5;
+  text-align: left;
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.09),
+    0 6px 18px rgb(0 0 0 / 0.28);
+}
+
+.canvas-terminal__header {
+  flex: none;
+  height: var(--canvas-node-header-height);
+  display: flex;
+  align-items: center;
+  gap: 9.68px;
+  padding: 0 24.9px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.08);
+  background: #141820;
+  color: #9ba7b6;
+  font-family: var(--canvas-mono);
+  font-size: 20.16px;
+  white-space: nowrap;
+}
+
+.canvas-terminal__header > svg,
+.canvas-terminal__agent-icon {
+  flex: none;
+  width: 20.97px;
+  height: 20.97px;
+}
+
+.canvas-terminal__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #dbe3ec;
+  font-weight: 600;
+}
+
+.canvas-terminal__pane {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #748093;
+  font-size: 17.74px;
+}
+
+.canvas-terminal__badge {
+  margin-left: auto;
+  padding: 1.61px 9.68px;
+  border-radius: 999px;
+  background: rgb(36 121 255 / 0.22);
+  color: #8fb5ff;
+  font-size: 16.94px;
+}
+
+.canvas-terminal__font {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3.23px;
+}
+
+.canvas-terminal__font-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 29.03px;
+  height: 29.03px;
+  padding: 0;
+  border: 0;
+  border-radius: 6.45px;
+  background: transparent;
+  color: #8b97a8;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.canvas-terminal__font-btn:hover:not(:disabled) {
+  background: rgb(255 255 255 / 0.1);
+  color: #e6edf5;
+}
+
+.canvas-terminal__font-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.canvas-terminal__font-btn > svg {
+  width: 17.74px;
+  height: 17.74px;
+}
+
+.canvas-terminal__font-size {
+  flex: none;
+  padding: 1.61px 9.68px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.07);
+  color: #b8c4d4;
+  font-size: 16.94px;
+  line-height: 1.35;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.canvas-terminal__dot {
+  flex: none;
+  width: 11.29px;
+  height: 11.29px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: #64748b;
+}
+
+.canvas-terminal__font + .canvas-terminal__dot {
+  margin-left: 0;
+}
+
+.canvas-terminal__badge + .canvas-terminal__dot {
+  margin-left: 0;
+}
+
+.canvas-terminal__dot[data-state='ready'] {
+  background: #3fb950;
+}
+
+.canvas-terminal__dot[data-state='loading'] {
+  background: #d9a441;
+}
+
+.canvas-terminal__dot[data-state='error'] {
+  background: #ef6b6b;
+}
+
+.canvas-terminal__body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: calc(5px * var(--canvas-terminal-scale, 1))
+    calc(7px * var(--canvas-terminal-scale, 1));
+  background: #0b0d11;
+}
+
+.canvas-terminal--interactive .canvas-terminal__body {
+  box-shadow: inset 0 0 0 1px rgb(36 121 255 / 0.55);
+}
+
+.canvas-terminal__xterm {
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-terminal__xterm .xterm {
+  height: 100%;
+}
+
+.canvas-terminal__xterm .xterm-viewport {
+  background: transparent !important;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 0.18) transparent;
+}
+
+.canvas-terminal__xterm .xterm-viewport::-webkit-scrollbar {
+  width: 8px;
+}
+
+.canvas-terminal__xterm .xterm-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.canvas-terminal__xterm .xterm-viewport::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.16);
+}
+
+.canvas-terminal__xterm .xterm-viewport::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 0.28);
+}
+
+.canvas-terminal__veil {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+}
+
+.canvas-terminal__status {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(10px * var(--canvas-terminal-scale, 1));
+  padding: calc(18px * var(--canvas-terminal-scale, 1));
+  background: #0b0d11;
+  color: #93a0b1;
+  font-family: var(--canvas-mono);
+  font-size: calc(12px * var(--canvas-terminal-scale, 1));
+  line-height: 1.5;
+  text-align: center;
+}
+
+.canvas-terminal__error {
+  max-width: 92%;
+  overflow-wrap: anywhere;
+  color: #f1b0b0;
+  white-space: pre-wrap;
+}
+
+.canvas-terminal__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.canvas-terminal__btn {
+  height: calc(26px * var(--canvas-terminal-scale, 1));
+  padding: 0 calc(10px * var(--canvas-terminal-scale, 1));
+  border: 0;
+  border-radius: calc(7px * var(--canvas-terminal-scale, 1));
+  background: rgb(255 255 255 / 0.1);
+  color: #e6edf5;
+  font-family: var(--canvas-mono);
+  font-size: calc(12px * var(--canvas-terminal-scale, 1));
+  cursor: pointer;
+}
+
+.canvas-terminal__btn:hover {
+  background: rgb(255 255 255 / 0.17);
+}
+
+.canvas-terminal__spin {
+  animation: canvas-terminal-spin 0.9s linear infinite;
+}
+
+@keyframes canvas-terminal-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-terminal__spin {
+    animation: none;
+  }
+}
+
+.canvas-size--icon.canvas-terminal__interact {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 0;
+  min-width: 28px;
+  padding: 0;
+  border-radius: 999px;
+  overflow: visible;
+  transition:
+    padding 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    gap 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.18s ease,
+    color 0.18s ease;
+}
+
+.canvas-size--icon.canvas-terminal__interact.is-active {
+  gap: 4px;
+  padding: 0 9px 0 6px;
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.canvas-size--icon.canvas-terminal__interact svg {
+  flex: none;
+}
+
+.canvas-terminal__interact-label {
+  display: inline-block;
+  flex: 0 0 auto;
+  max-width: 140px;
+  padding: 1px 1px 1px 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: inherit;
+  font-family: var(--canvas-title-font);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  transform-origin: left center;
+}
+
+.canvas-terminal__interact-label[data-state='open'] {
+  animation: canvas-web-label-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.canvas-terminal__interact-label[data-state='closed'] {
+  animation: canvas-web-label-out 0.14s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-terminal__interact-label[data-state='open'],
+  .canvas-terminal__interact-label[data-state='closed'] {
+    animation: none;
+  }
+}
+
+/* ---- Web preview (live embeddable page) ---- */
+
+.canvas-web {
+  border-radius: 16.13px;
+}
+
+.canvas-web.selected:not(.editing) {
+  box-shadow: 0 0 0 calc(1.5px * var(--canvas-inv, 1)) var(--accent);
+}
+
+.canvas-web__card {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 16.13px;
+  background: var(--panel);
+  color: var(--text);
+  text-align: left;
+  font-family: var(--canvas-title-font);
+  box-shadow:
+    0 0 0 1.61px var(--line),
+    0 1.61px 3.23px rgb(16 24 40 / 0.04),
+    0 6.45px 19.35px rgb(16 24 40 / 0.06);
+  overflow: hidden;
+}
+
+.dark .canvas-web__card {
+  box-shadow:
+    0 0 0 1.61px rgb(255 255 255 / 0.08),
+    0 9.68px 25.81px rgb(0 0 0 / 0.25);
+}
+
+.canvas-web__header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9.68px;
+  height: var(--canvas-node-header-height);
+  padding: 0 9.68px 0 9.68px;
+  border-bottom: 1.61px solid var(--line);
+  background: var(--panel);
+}
+
+/* Always-visible editable address bar below the tab header. */
+.canvas-web__address {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9.68px;
+  box-sizing: border-box;
+  height: 48.39px;
+  padding: 0 9.68px 0 12.9px;
+  border-bottom: 1.61px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+}
+
+.canvas-web__address > svg {
+  flex: none;
+}
+
+.canvas-web__address-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 38.71px;
+  padding: 0 9.68px;
+  border: 0;
+  border-radius: 8.06px;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-family: var(--canvas-title-font);
+  font-size: 20.97px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  user-select: text;
+  transition:
+    background-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+/* The address bar only accepts input and submission while the page is being
+   operated; otherwise clicks fall through to select/drag the card. */
+.canvas-web:not(.canvas-web--interactive) .canvas-web__address-input {
+  pointer-events: none;
+  user-select: none;
+  cursor: default;
+}
+
+.canvas-web__address-input::placeholder {
+  color: var(--muted);
+}
+
+.canvas-web__address-input:focus,
+.canvas-web__address.is-focused .canvas-web__address-input {
+  background: color-mix(in oklab, var(--accent) 8%, transparent);
+  box-shadow: inset 0 0 0 1.61px color-mix(in oklab, var(--accent) 45%, transparent);
+}
+
+.canvas-web__tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3.23px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.canvas-web__tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.canvas-web__tab {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 274.19px;
+  height: 38.71px;
+  display: flex;
+  align-items: center;
+  border-radius: 9.68px;
+  color: var(--muted);
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.canvas-web__tab:hover {
+  background: color-mix(in oklab, var(--text) 6%, transparent);
+  color: var(--text);
+}
+
+.canvas-web__tab.is-active {
+  background: var(--canvas-sizes-hover);
+  color: var(--text);
+  box-shadow:
+    inset 0 0 0 0.81px var(--line),
+    0 1.61px 3.23px rgb(0 0 0 / 0.05);
+}
+
+.canvas-web__tab-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8.06px;
+  padding: 0 12.9px 0 11.29px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 19.35px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.canvas-web__tab:has(.canvas-web__tab-close) .canvas-web__tab-btn {
+  padding-right: 3.23px;
+}
+
+.canvas-web__tab-favicon {
+  flex: none;
+  width: 1.2em;
+  height: 1.2em;
+  border-radius: 5.8px;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
+
+.canvas-web__tab-favicon--fallback {
+  color: var(--muted);
+}
+
+.canvas-web__tab-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.canvas-web__tab-close {
+  flex: none;
+  width: 29.03px;
+  height: 29.03px;
+  margin-right: 3.23px;
+  padding: 0;
+  border: 0;
+  border-radius: 6.45px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.canvas-web__tab-close:hover {
+  background: color-mix(in oklab, var(--text) 10%, transparent);
+  color: var(--text);
+}
+
+.canvas-web__header-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 3.23px;
+}
+
+.canvas-web__tab-add > svg,
+.canvas-web__tab-add .canvas-web__keep-awake-icon > svg,
+.canvas-web__tab-refresh > svg {
+  flex: none;
+  width: 20.97px;
+  height: 20.97px;
+}
+
+.canvas-web__address-nav > svg {
+  width: 22.58px;
+  height: 22.58px;
+}
+
+.canvas-web__tab-close > svg {
+  flex: none;
+  width: 17.74px;
+  height: 17.74px;
+}
+
+.canvas-web__address > svg {
+  width: 20.97px;
+  height: 20.97px;
+}
+
+.canvas-web__warn > svg {
+  width: 19.35px;
+  height: 19.35px;
+}
+
+.canvas-web__tab-add,
+.canvas-web__tab-refresh {
+  flex: none;
+  width: 38.71px;
+  height: 38.71px;
+  padding: 0;
+  border: 0;
+  border-radius: 9.68px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.canvas-web__tab-add:hover,
+.canvas-web__tab-refresh:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+.canvas-web__tab-devtools.is-active {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.canvas-web__tab-devtools.is-active:hover {
+  background: color-mix(in oklab, var(--accent) 20%, transparent);
+  color: var(--accent);
+}
+
+.canvas-web__tab-devtools:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.canvas-web__tab-devtools:disabled:hover {
+  background: transparent;
+  color: var(--muted);
+}
+
+.canvas-web__keep-awake.is-active {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.canvas-web__keep-awake-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20.97px;
+  height: 20.97px;
+}
+
+.canvas-web__leaf {
+  color: var(--canvas-leaf-color, #16a34a);
+}
+
+.canvas-web__leaf-slash {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 2px;
+  border-radius: 999px;
+  background: #dc2626;
+  box-shadow: 0 0 0 0.8px color-mix(in oklab, var(--panel) 70%, transparent);
+  transform: translate(-50%, -50%) rotate(45deg);
+  pointer-events: none;
+}
+
+.dark .canvas-web__leaf {
+  --canvas-leaf-color: #4ade80;
+}
+
+.dark .canvas-web__leaf-slash {
+  background: #f87171;
+}
+
+.canvas-web__keep-awake.is-active:hover {
+  background: color-mix(in oklab, var(--accent) 20%, transparent);
+  color: var(--accent);
+}
+
+.canvas-web__keep-awake:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.canvas-web__keep-awake:disabled:hover {
+  background: transparent;
+  color: var(--muted);
+}
+
+.canvas-web__tab-refresh:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.canvas-web__tab-btn:focus-visible,
+.canvas-web__tab-close:focus-visible,
+.canvas-web__tab-add:focus-visible,
+.canvas-web__tab-refresh:focus-visible {
+  outline: 3.23px solid var(--accent);
+  outline-offset: -1.61px;
+}
+
+.canvas-web__site {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9.68px;
+}
+
+.canvas-web__favicon {
+  flex: none;
+  width: 22.58px;
+  height: 22.58px;
+  border-radius: 4.84px;
+  object-fit: contain;
+}
+
+.canvas-web__favicon--fallback {
+  color: var(--muted);
+}
+
+.canvas-web__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 20.16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.canvas-web__site-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 17.74px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.canvas-web__warn {
+  display: inline-flex;
+  flex: none;
+  color: var(--danger-fg, #dc2626);
+}
+
+.canvas-web__noembed {
+  font-size: 17.74px;
+  color: var(--muted);
+}
+
+/* Sleeping web group: the page stays visible and frozen (paused by the injected
+   bridge script); a small badge marks the paused state. */
+.canvas-web__sleeping-badge {
+  position: absolute;
+  top: 12.9px;
+  right: 12.9px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6.45px;
+  padding: 4.84px 12.9px;
+  border-radius: 1611.29px;
+  background: color-mix(in oklab, var(--panel) 94%, transparent);
+  color: var(--muted);
+  box-shadow:
+    inset 0 0 0 0.81px var(--line),
+    0 3.23px 12.9px rgb(0 0 0 / 10%);
+  font-size: 17.74px;
+  line-height: 1.3;
+  pointer-events: none;
+  user-select: none;
+}
+
+.canvas-web--sleeping {
+  cursor: default;
+}
+
+/* Bookmark fallback when the site forbids iframe embedding. */
+.canvas-web__bookmark {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 22.58px;
+  padding: 22.58px 25.81px;
+  overflow: hidden;
+}
+
+.canvas-web__bookmark-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9.68px;
+}
+
+.canvas-web__desc {
+  font-size: 20.97px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.canvas-web__url {
+  font-size: 17.74px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.canvas-web__noembed {
+  margin-top: auto;
+}
+
+.canvas-web__thumb {
+  flex: none;
+  width: 212.9px;
+  max-height: 177.42px;
+  align-self: center;
+  aspect-ratio: 16 / 10;
+  border-radius: 9.68px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.canvas-web__thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.canvas-web__frame-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.canvas-web__frame-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+
+.dark .canvas-web__frame-wrap {
+  background: #0b0d11;
+}
+
+.canvas-web__frame-wrap--empty {
+  background: color-mix(in oklab, var(--text) 3%, transparent);
+}
+
+.canvas-web__frame {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #ffffff;
+  color-scheme: light;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  z-index: 0;
+}
+
+.canvas-web__frame.is-active {
+  visibility: visible;
+  opacity: 1;
+  z-index: 1;
+}
+
+.dark .canvas-web__frame {
+  background: #0b0d11;
+  color-scheme: dark;
+}
+
+.canvas-web--interactive .canvas-web__frame {
+  pointer-events: auto;
+}
+
+/* Transparent veil: lets clicks/drags select or move the node until the user
+   explicitly enters interactive mode (double-click or toolbar button). */
+.canvas-web__veil {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+/* Persistent hint below a selected web/terminal card: double-click enters interactive mode. */
+.canvas-web__interact-hint,
+.canvas-terminal__interact-hint {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  margin-top: calc(10px * var(--canvas-inv, 1));
+  z-index: 6;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--canvas-sizes-fg, var(--muted));
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 1px 2px rgb(0 0 0 / 6%),
+    0 6px 18px rgb(0 0 0 / 12%);
+  font-family: var(--canvas-title-font);
+  font-size: 11.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  transform: translate(-50%, 0) scale(var(--canvas-inv, 1));
+  transform-origin: center top;
+}
+
+.canvas-page[data-interact-hint='off'] .canvas-web__interact-hint,
+.canvas-page[data-interact-hint='off'] .canvas-terminal__interact-hint {
+  display: none;
+}
+
+.dark .canvas-web__interact-hint,
+.dark .canvas-terminal__interact-hint {
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 10%),
+    0 2px 6px rgb(0 0 0 / 30%),
+    0 10px 26px rgb(0 0 0 / 36%);
+}
+
+/* URL editor: floats above the header so the web card (and any page shown in
+   it) stays mounted and continuously visible while a URL is being entered. */
+.canvas-web:has(> .canvas-web__card--editing) {
+  z-index: 40;
+}
+
+.canvas-web__card--editing {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  z-index: 6;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  margin-bottom: calc(6px * var(--canvas-inv, 1));
+  padding: 6.45px 9.68px;
+  justify-content: center;
+  transform-origin: center bottom;
+  animation: canvas-web-edit-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  transition:
+    box-shadow 0.14s ease,
+    background-color 0.14s ease;
+}
+
+@keyframes canvas-web-edit-in {
+  from {
+    opacity: 0;
+    transform: translateY(6.45px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-web__card--editing {
+    animation: none;
+  }
+}
+
+/* Lift the floating action pill above the editor popover while editing. */
+.canvas-web.editing > .canvas-tool {
+  margin-bottom: calc(20px * var(--canvas-inv, 1) + 54px);
+}
+
+/* Selected editing card: accent ring on the card itself; unselected keeps the
+   neutral hairline card shadow. */
+.canvas-web__card--editing.selected {
+  box-shadow:
+    0 0 0 calc(1.5px * var(--canvas-inv, 1)) var(--accent),
+    0 6.45px 19.35px rgb(16 24 40 / 0.06);
+}
+
+.dark .canvas-web__card--editing.selected {
+  box-shadow:
+    0 0 0 calc(1.5px * var(--canvas-inv, 1)) var(--accent),
+    0 9.68px 25.81px rgb(0 0 0 / 0.25);
+}
+
+.canvas-web__editor-row {
+  display: flex;
+  align-items: center;
+  gap: 12.9px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0 3.23px;
+  color: var(--muted);
+}
+
+.canvas-web__editor-row > svg {
+  flex: none;
+}
+
+/* Selected region of the editor: only the input row (plus the go button),
+   excluding the link icon and the card chrome around it. */
+.canvas-web__editor {
+  display: flex;
+  align-items: center;
+  gap: 12.9px;
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 4.84px 9.68px;
+  border-radius: 12.9px;
+  transition:
+    background-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+/* Selected state for the URL editor while its input is focused. */
+.canvas-web__editor.selected {
+  background: color-mix(in oklab, var(--accent) 8%, transparent);
+  box-shadow: inset 0 0 0 1.61px color-mix(in oklab, var(--accent) 45%, transparent);
+}
+
+.canvas-web__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 48.39px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 22.58px;
+  user-select: text;
+}
+
+.canvas-web__input::placeholder {
+  color: var(--muted);
+}
+
+.canvas-web__go {
+  flex: none;
+  width: 45.16px;
+  height: 45.16px;
+  padding: 0;
+  border: 0;
+  border-radius: 11.29px;
+  background: var(--accent);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transform-origin: left center;
+  animation: canvas-web-go-pop 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes canvas-web-go-pop {
+  from {
+    opacity: 0;
+    transform: translateX(-6.45px) scale(0.7);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-web__go {
+    animation: none;
+  }
+}
+
+.canvas-web__placeholder {
+  align-items: center;
+  justify-content: center;
+  gap: 12.9px;
+  color: var(--muted);
+  font-size: 20.97px;
+  cursor: pointer;
+  border: 2.42px dashed var(--line-strong, var(--canvas-note-hair));
+  background: color-mix(in oklab, var(--panel) 70%, transparent);
+  box-shadow: none;
+}
+
+.canvas-web__spin {
+  flex: none;
+  color: var(--accent);
+  animation: canvas-web-spin 0.9s linear infinite;
+}
+
+@keyframes canvas-web-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-web__spin {
+    animation: none;
+  }
+}
+
+/* "Interacting" text expands out to the right of the pointer icon inside the same button. */
+.canvas-size--icon.canvas-web__interact {
+  display: inline-flex;
+  flex: 0 0 auto;
+  /* Gap is animated too: the label leaves no 4px hole the moment it unmounts. */
+  gap: 0;
+  min-width: 28px;
+  padding: 0;
+  border-radius: 999px;
+  overflow: visible;
+  transition:
+    padding 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    gap 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.18s ease,
+    color 0.18s ease;
+}
+
+.canvas-size--icon.canvas-web__interact.is-active {
+  gap: 4px;
+  padding: 0 9px 0 6px;
+}
+
+.canvas-size--icon.canvas-web__interact svg {
+  flex: none;
+}
+
+.canvas-web__interact-label {
+  display: inline-block;
+  flex: 0 0 auto;
+  max-width: 140px;
+  padding: 1px 1px 1px 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: inherit;
+  font-family: var(--canvas-title-font);
+  font-size: 11px;
+  font-weight: 600;
+  /* Generous line box so CJK glyph ink is never clipped top/bottom. */
+  line-height: 1.4;
+  transform-origin: left center;
+}
+
+.canvas-web__interact-label[data-state='open'] {
+  animation: canvas-web-label-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Exit is shorter than the 180ms presence window so unmounting never clips it. */
+.canvas-web__interact-label[data-state='closed'] {
+  animation: canvas-web-label-out 0.14s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes canvas-web-label-in {
+  from {
+    max-width: 0;
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+  /* Ink shows up while the pill is still widening, so the reveal reads as one move. */
+  65% {
+    opacity: 1;
+  }
+  to {
+    max-width: 140px;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes canvas-web-label-out {
+  from {
+    max-width: 140px;
+    opacity: 1;
+    transform: none;
+  }
+  /* Fade first, then collapse, so the text never looks squeezed on the way out. */
+  35% {
+    opacity: 0;
+  }
+  to {
+    max-width: 0;
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-size--icon.canvas-web__interact,
+  .canvas-web__interact-label[data-state='open'],
+  .canvas-web__interact-label[data-state='closed'] {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* Web card handles align with its 10px rounded corners (same as notes). */
+.canvas-web .canvas-title__handle--n {
+  top: 0;
+  left: 50%;
+}
+
+.canvas-web .canvas-title__handle--s {
+  top: 100%;
+  left: 50%;
+}
+
+.canvas-web .canvas-title__handle--w {
+  top: 50%;
+  left: 0;
+}
+
+.canvas-web .canvas-title__handle--e {
+  top: 50%;
+  left: 100%;
+}
+
+.canvas-web .canvas-title__handle--nw {
+  top: calc(3px * var(--canvas-inv, 1));
+  left: calc(3px * var(--canvas-inv, 1));
+}
+
+.canvas-web .canvas-title__handle--ne {
+  top: calc(3px * var(--canvas-inv, 1));
+  left: calc(100% - 3px * var(--canvas-inv, 1));
+}
+
+.canvas-web .canvas-title__handle--sw {
+  top: calc(100% - 3px * var(--canvas-inv, 1));
+  left: calc(3px * var(--canvas-inv, 1));
+}
+
+.canvas-web .canvas-title__handle--se {
+  top: calc(100% - 3px * var(--canvas-inv, 1));
+  left: calc(100% - 3px * var(--canvas-inv, 1));
+}
+
+/* Terminal card handles align with its rounded border, like web cards. */
+.canvas-terminal .canvas-title__handle--n {
+  top: 0;
+  left: 50%;
+}
+
+.canvas-terminal .canvas-title__handle--s {
+  top: 100%;
+  left: 50%;
+}
+
+.canvas-terminal .canvas-title__handle--w {
+  top: 50%;
+  left: 0;
+}
+
+.canvas-terminal .canvas-title__handle--e {
+  top: 50%;
+  left: 100%;
+}
+
+.canvas-terminal .canvas-title__handle--nw {
+  top: calc(3px * var(--canvas-inv, 1));
+  left: calc(3px * var(--canvas-inv, 1));
+}
+
+.canvas-terminal .canvas-title__handle--ne {
+  top: calc(3px * var(--canvas-inv, 1));
+  left: calc(100% - 3px * var(--canvas-inv, 1));
+}
+
+.canvas-terminal .canvas-title__handle--sw {
+  top: calc(100% - 3px * var(--canvas-inv, 1));
+  left: calc(3px * var(--canvas-inv, 1));
+}
+
+.canvas-terminal .canvas-title__handle--se {
+  top: calc(100% - 3px * var(--canvas-inv, 1));
+  left: calc(100% - 3px * var(--canvas-inv, 1));
+}
+
+/* ---- Workspace frame ---- */
+
+.canvas-workspace {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  pointer-events: auto;
+  cursor: move;
+}
+
+.canvas-workspace--draft {
+  pointer-events: none;
+  cursor: default;
+}
+
+/* Placement tools click through workspace frames so terminals and other nodes
+   can be dropped inside them without the frame swallowing the gesture. */
+.canvas-page[data-placing] .canvas-workspace,
+.canvas-page[data-placing] .canvas-workspace * {
+  pointer-events: none !important;
+}
+
+.canvas-workspace__frame {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: calc(1.5px * var(--canvas-inv, 1)) dashed
+    color-mix(in oklab, var(--accent) 58%, var(--canvas-note-hair, #d4d4d8));
+  border-radius: calc(14px * var(--canvas-inv, 1));
+  background: color-mix(in oklab, var(--accent) 4%, transparent);
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease;
+}
+
+.canvas-workspace.selected .canvas-workspace__frame {
+  border-style: solid;
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 7%, transparent);
+}
+
+.canvas-workspace--draft .canvas-workspace__frame {
+  border-style: solid;
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 8%, transparent);
+}
+
+.canvas-workspace__edge {
+  position: absolute;
+  z-index: 1;
+  pointer-events: auto;
+  cursor: move;
+}
+
+.canvas-workspace__edge--n,
+.canvas-workspace__edge--s {
+  left: calc(12px * var(--canvas-inv, 1));
+  right: calc(12px * var(--canvas-inv, 1));
+  height: calc(10px * var(--canvas-inv, 1));
+}
+
+.canvas-workspace__edge--n {
+  top: calc(-5px * var(--canvas-inv, 1));
+}
+
+.canvas-workspace__edge--s {
+  bottom: calc(-5px * var(--canvas-inv, 1));
+}
+
+.canvas-workspace__edge--e,
+.canvas-workspace__edge--w {
+  top: calc(12px * var(--canvas-inv, 1));
+  bottom: calc(12px * var(--canvas-inv, 1));
+  width: calc(10px * var(--canvas-inv, 1));
+}
+
+.canvas-workspace__edge--e {
+  right: calc(-5px * var(--canvas-inv, 1));
+}
+
+.canvas-workspace__edge--w {
+  left: calc(-5px * var(--canvas-inv, 1));
+}
+
+.canvas-workspace__label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(7px * var(--canvas-inv, 1));
+  max-width: calc(560px * var(--canvas-inv, 1));
+  padding: calc(5px * var(--canvas-inv, 1)) calc(10px * var(--canvas-inv, 1))
+    calc(5px * var(--canvas-inv, 1)) calc(8px * var(--canvas-inv, 1));
+  border-radius: calc(10px * var(--canvas-inv, 1));
+  background: color-mix(in oklab, var(--panel) 96%, transparent);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 2px 6px rgb(16 24 40 / 0.05),
+    0 8px 22px rgb(16 24 40 / 0.08);
+  color: var(--text);
+  font-family: var(--canvas-title-font);
+  font-size: calc(12px * var(--canvas-inv, 1));
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: grab;
+  user-select: none;
+  transform: translateY(calc(-100% - calc(6px * var(--canvas-inv, 1))));
+  transition:
+    background-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.dark .canvas-workspace__label {
+  background: color-mix(in oklab, var(--panel) 90%, transparent);
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.09),
+    0 4px 16px rgb(0 0 0 / 0.32);
+}
+
+.canvas-workspace__title {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--canvas-inv, 1));
+  min-width: 0;
+}
+
+.canvas-workspace__label > svg {
+  pointer-events: none;
+}
+
+.canvas-workspace__label--choose {
+  cursor: pointer;
+  background: var(--panel);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 4px 14px color-mix(in oklab, var(--accent) 22%, transparent);
+  color: var(--accent);
+}
+
+.canvas-workspace__label--choose .canvas-workspace__name {
+  font-weight: 600;
+}
+
+.canvas-workspace__label--choose > .canvas-workspace__title {
+  color: var(--accent);
+}
+
+.canvas-workspace__label--choose .canvas-workspace__title > svg {
+  color: var(--accent);
+}
+
+.canvas-workspace__title > svg {
+  flex: none;
+  width: calc(14px * var(--canvas-inv, 1));
+  height: calc(14px * var(--canvas-inv, 1));
+  color: var(--accent);
+}
+
+/* Git branch control next to the workspace title; styled as plain inline
+   content so it aligns with the title text instead of reading as a pill. */
+.canvas-workspace__git {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: calc(5px * var(--canvas-inv, 1));
+  min-width: 0;
+  max-width: calc(170px * var(--canvas-inv, 1));
+  margin-left: calc(1px * var(--canvas-inv, 1));
+  padding: 0 0 0 calc(8px * var(--canvas-inv, 1));
+  border: 0;
+  border-left: calc(1px * var(--canvas-inv, 1)) solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(12px * var(--canvas-inv, 1));
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.canvas-workspace__git:hover:not(:disabled),
+.canvas-workspace__git:focus-visible {
+  color: var(--text);
+  outline: none;
+}
+
+.canvas-workspace__git:focus-visible {
+  box-shadow: 0 0 0 calc(1.5px * var(--canvas-inv, 1)) var(--accent);
+}
+
+.canvas-workspace__git:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.canvas-workspace__git > svg {
+  flex: none;
+  width: calc(14px * var(--canvas-inv, 1));
+  height: calc(14px * var(--canvas-inv, 1));
+  color: inherit;
+  opacity: 0.75;
+}
+
+.canvas-workspace__git-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-workspace__name {
+  flex: 0 1 auto;
+  max-width: calc(190px * var(--canvas-inv, 1));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.canvas-workspace__tool {
+  pointer-events: auto;
+}
+
+.canvas-workspace__edge:active,
+.canvas-workspace__label:active {
+  cursor: grabbing;
+}
+
+.canvas-workspace .canvas-title__handle {
+  pointer-events: auto;
+}
+
+.canvas-workspace.selected .canvas-title__handle {
+  opacity: 1;
+}
+
+.canvas-workspace .canvas-title__handle--n {
+  top: 0;
+  left: 50%;
+}
+
+.canvas-workspace .canvas-title__handle--s {
+  top: 100%;
+  left: 50%;
+}
+
+.canvas-workspace .canvas-title__handle--w {
+  top: 50%;
+  left: 0;
+}
+
+.canvas-workspace .canvas-title__handle--e {
+  top: 50%;
+  left: 100%;
+}
+
+.canvas-workspace .canvas-title__handle--nw {
+  top: calc(3px * var(--canvas-inv, 1));
+  left: calc(3px * var(--canvas-inv, 1));
+}
+
+.canvas-workspace .canvas-title__handle--ne {
+  top: calc(3px * var(--canvas-inv, 1));
+  left: calc(100% - 3px * var(--canvas-inv, 1));
+}
+
+.canvas-workspace .canvas-title__handle--sw {
+  top: calc(100% - 3px * var(--canvas-inv, 1));
+  left: calc(3px * var(--canvas-inv, 1));
+}
+
+.canvas-workspace .canvas-title__handle--se {
+  top: calc(100% - 3px * var(--canvas-inv, 1));
+  left: calc(100% - 3px * var(--canvas-inv, 1));
+}
+
+/* ---- Media (image / video) ---- */
+
+.canvas-media {
+  --media-tooltip-scale: 1;
+  border-radius: 16.13px;
+}
+
+.canvas-media.selected {
+  box-shadow: 0 0 0 calc(1.5px * var(--canvas-inv, 1)) var(--accent);
+}
+
+.canvas-media__inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 16.13px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1.61px var(--canvas-note-hair), var(--canvas-note-shadow);
+}
+
+.canvas-media__inner:has(.canvas-media__placeholder) {
+  background: color-mix(in oklab, var(--panel) 70%, transparent);
+  box-shadow: none;
+  border: calc(1.5px * var(--canvas-inv, 1)) dashed var(--line-strong, var(--canvas-sizes-hair));
+}
+
+/* Transparent PNG / WebP / SVG images sit directly on the canvas instead of
+   being backed by the media card surface. */
+.canvas-media--transparent .canvas-media__inner {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* File name + resolution tooltip: only visible while hovering the media itself. */
+.canvas-media__tooltip {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  margin-top: calc(9.68px * var(--media-tooltip-scale));
+  z-index: 6;
+  display: inline-flex;
+  align-items: baseline;
+  gap: calc(6.45px * var(--media-tooltip-scale));
+  max-width: max-content;
+  padding: calc(8.06px * var(--media-tooltip-scale)) calc(12.9px * var(--media-tooltip-scale));
+  border-radius: calc(12.9px * var(--media-tooltip-scale));
+  background: var(--panel);
+  color: var(--text);
+  box-shadow:
+    inset 0 0 0 0.81px var(--line),
+    0 1.61px 3.23px rgb(0 0 0 / 6%),
+    0 9.68px 29.03px rgb(0 0 0 / 12%);
+  font-family: var(--canvas-title-font);
+  font-size: calc(17.74px * var(--media-tooltip-scale));
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, -6.45px) scale(0.97);
+  transform-origin: center top;
+  transition:
+    opacity 0.14s var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform 0.18s var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1)),
+    visibility 0s linear 0.18s;
+}
+
+.canvas-media__inner:hover ~ .canvas-media__tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0) scale(1);
+  transition:
+    opacity 0.14s var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform 0.18s var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1)),
+    visibility 0s;
+}
+
+.canvas-media__name {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.canvas-media__dot,
+.canvas-media__meta {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-media__tooltip,
+  .canvas-media__inner:hover ~ .canvas-media__tooltip {
+    transition: none;
+    transform: translate(-50%, 0);
+  }
+}
+
+.canvas-media__controls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--canvas-inv, 1));
+  padding: calc(18px * var(--canvas-inv, 1)) calc(8px * var(--canvas-inv, 1))
+    calc(6px * var(--canvas-inv, 1));
+  background: linear-gradient(to top, rgb(0 0 0 / 0.62), transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.canvas-media__inner:hover .canvas-media__controls,
+.canvas-media.selected .canvas-media__controls,
+.canvas-media__inner:fullscreen .canvas-media__controls {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.canvas-media__progress {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: calc(16px * var(--canvas-inv, 1));
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+}
+
+.canvas-media__progress-track {
+  position: relative;
+  width: 100%;
+  height: calc(4px * var(--canvas-inv, 1));
+  border-radius: 1611.29px;
+  background: rgb(255 255 255 / 0.3);
+  transition: height 0.14s ease;
+}
+
+.canvas-media__progress:hover .canvas-media__progress-track,
+.canvas-media__progress:focus-visible .canvas-media__progress-track {
+  height: calc(6px * var(--canvas-inv, 1));
+}
+
+.canvas-media__progress-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 1611.29px;
+  background: #ffffff;
+  box-shadow: 0 0 3.23px rgb(0 0 0 / 0.2);
+  pointer-events: none;
+}
+
+.canvas-media__progress-thumb {
+  position: absolute;
+  top: 50%;
+  width: calc(10px * var(--canvas-inv, 1));
+  height: calc(10px * var(--canvas-inv, 1));
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1.61px 4.84px rgb(0 0 0 / 0.35);
+  transform: translate(-50%, -50%) scale(0);
+  transition: transform 0.14s ease;
+  pointer-events: none;
+}
+
+.canvas-media__progress:hover .canvas-media__progress-thumb,
+.canvas-media__progress:focus-visible .canvas-media__progress-thumb,
+.canvas-media__progress:active .canvas-media__progress-thumb {
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.canvas-media__progress-preview {
+  position: absolute;
+  bottom: calc(100% + calc(4px * var(--canvas-inv, 1)));
+  transform: translateX(-50%);
+  padding: calc(2px * var(--canvas-inv, 1)) calc(5px * var(--canvas-inv, 1));
+  border-radius: calc(5px * var(--canvas-inv, 1));
+  background: rgb(0 0 0 / 0.78);
+  color: #ffffff;
+  font-family: var(--canvas-mono);
+  font-size: calc(10px * var(--canvas-inv, 1));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.canvas-media__time {
+  flex: none;
+  color: #ffffff;
+  font-family: var(--canvas-mono);
+  font-size: calc(10px * var(--canvas-inv, 1));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.canvas-media__ctrl {
+  flex: none;
+  width: calc(22px * var(--canvas-inv, 1));
+  height: calc(22px * var(--canvas-inv, 1));
+  padding: 0;
+  border: 0;
+  border-radius: 6.45px;
+  background: transparent;
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.canvas-media__ctrl:hover {
+  background: rgb(255 255 255 / 0.16);
+}
+
+/* Fullscreen: let the video fill the screen while keeping our controls. */
+.canvas-media__inner:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
+  box-shadow: none;
+  background: #000;
+}
+
+.canvas-media__inner:fullscreen .canvas-media__video {
+  object-fit: contain;
+}
+
+/* Quiet rounded scrollbar inside Video.js settings menu popups. */
+.canvas-page .canvas-media__player .media-menu-content {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 0.34) transparent;
+}
+
+.canvas-page .canvas-media__player .media-menu-content::-webkit-scrollbar {
+  width: 9.68px;
+  height: 9.68px;
+}
+
+.canvas-page .canvas-media__player .media-menu-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.canvas-page .canvas-media__player .media-menu-content::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.34);
+  border-radius: 1611.29px;
+  border: 1.61px solid transparent;
+  background-clip: padding-box;
+}
+
+.canvas-page .canvas-media__player .media-menu-content::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 0.52);
+  background-clip: padding-box;
+}
+
+.canvas-page .canvas-media__player .media-menu-content::-webkit-scrollbar-button,
+.canvas-page .canvas-media__player .media-menu-content::-webkit-scrollbar-corner {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+}
+
+.canvas-media__image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.canvas-media__player {
+  display: block;
+  width: 100%;
+  height: 100%;
+  /* Slightly smaller player chrome so controls fit comfortably inside media nodes. */
+  --media-scale: 1.26;
+  --media-video-border-radius: 16.13px;
+  --media-object-fit: cover;
+  --media-background: transparent;
+}
+
+/* Paused for more than 3 seconds: hide the bottom Video.js control bar until
+   pointer activity, but keep the centre play/seek controls visible so a paused
+   video can still be recognised as a video and started again. */
+.canvas-media--controls-hidden .canvas-media__player .video-controls-backdrop,
+.canvas-media--controls-hidden .canvas-media__player .video-controls {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.canvas-media__video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: transparent;
+}
+
+.canvas-media__play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: calc(40px * var(--canvas-inv, 1));
+  height: calc(40px * var(--canvas-inv, 1));
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.58);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0.9;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.canvas-media__play:hover {
+  background: rgb(0 0 0 / 0.75);
+}
+
+.canvas-media__placeholder {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--canvas-note-dim);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12.9px;
+  font-family: var(--canvas-title-font);
+  font-size: 20.97px;
+  cursor: pointer;
+}
+
+/* Selected handles align with the media card's own rounded border. */
+:is(.canvas-note, .canvas-media) .canvas-title__handle--n {
+  top: 0;
+  left: 50%;
+}
+
+:is(.canvas-note, .canvas-media) .canvas-title__handle--s {
+  top: 100%;
+  left: 50%;
+}
+
+:is(.canvas-note, .canvas-media) .canvas-title__handle--w {
+  top: 50%;
+  left: 0;
+}
+
+:is(.canvas-note, .canvas-media) .canvas-title__handle--e {
+  top: 50%;
+  left: 100%;
+}
+
+:is(.canvas-note, .canvas-media) .canvas-title__handle--nw {
+  top: calc(3px * var(--canvas-inv, 1));
+  left: calc(3px * var(--canvas-inv, 1));
+  cursor: nwse-resize;
+}
+
+:is(.canvas-note, .canvas-media) .canvas-title__handle--ne {
+  top: calc(3px * var(--canvas-inv, 1));
+  left: calc(100% - 3px * var(--canvas-inv, 1));
+  cursor: nesw-resize;
+}
+
+:is(.canvas-note, .canvas-media) .canvas-title__handle--sw {
+  top: calc(100% - 3px * var(--canvas-inv, 1));
+  left: calc(3px * var(--canvas-inv, 1));
+  cursor: nesw-resize;
+}
+
+:is(.canvas-note, .canvas-media) .canvas-title__handle--se {
+  top: calc(100% - 3px * var(--canvas-inv, 1));
+  left: calc(100% - 3px * var(--canvas-inv, 1));
+  cursor: nwse-resize;
+}
+
+/* Settings → Canvas: disable rounded corners for every canvas component. */
+.canvas-page[data-disable-radius='on'],
+.canvas-page[data-disable-radius='on'] *,
+.canvas-page[data-disable-radius='on'] *::before,
+.canvas-page[data-disable-radius='on'] *::after {
+  border-radius: 0 !important;
+}
+
+.canvas-page[data-disable-radius='on'] .canvas-media__player {
+  --media-video-border-radius: 0;
+}
+
+.canvas-page[data-disable-radius='on'] .canvas-media .canvas-title__handle--nw {
+  top: 0;
+  left: 0;
+}
+
+.canvas-page[data-disable-radius='on'] .canvas-media .canvas-title__handle--ne {
+  top: 0;
+  left: 100%;
+}
+
+.canvas-page[data-disable-radius='on'] .canvas-media .canvas-title__handle--sw {
+  top: 100%;
+  left: 0;
+}
+
+.canvas-page[data-disable-radius='on'] .canvas-media .canvas-title__handle--se {
+  top: 100%;
+  left: 100%;
+}
+
+/* Portaled canvas overlays sit outside .canvas-page. */
+body[data-canvas-disable-radius='on'] .workspace-select__popup,
+body[data-canvas-disable-radius='on'] .workspace-select__popup *,
+body[data-canvas-disable-radius='on'] .workspace-select__popup *::before,
+body[data-canvas-disable-radius='on'] .workspace-select__popup *::after,
+body[data-canvas-disable-radius='on'] [data-slot='arc-tooltip-content'],
+body[data-canvas-disable-radius='on'] [data-slot='arc-tooltip-content'] * {
+  border-radius: 0 !important;
+}
+
+/* ---- Note ---- */
+
+.canvas-note {
+  background: var(--canvas-note-bg);
+  color: var(--canvas-note-text);
+  box-shadow: 0 0 0 1px var(--canvas-note-hair), var(--canvas-note-shadow);
+  border-radius: calc(10px * var(--canvas-note-scale, 1));
+  min-height: calc(64px * var(--canvas-note-scale, 1));
+  transition: width 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.canvas-note.resizing {
+  transition: none;
+}
+
+.canvas-note.selected {
+  box-shadow:
+    0 0 0 calc(1.5px * var(--canvas-inv, 1)) var(--accent),
+    var(--canvas-note-shadow);
+}
+
+.canvas-note__body,
+.canvas-note__editor {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: calc(20px * var(--canvas-note-scale, 1)) calc(24px * var(--canvas-note-scale, 1));
+  color: var(--canvas-note-text);
+  font-family: var(--canvas-mono);
+  font-size: calc(28px * var(--canvas-note-scale, 1));
+  line-height: 1.45;
+}
+
+.canvas-note__body {
+  /* Preserve single newlines from the editor; Markdown otherwise collapses them into spaces
+     and the card height shrinks back after committing. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.canvas-note__editor {
+  display: block;
+  min-height: 1em;
+  outline: none;
+  background: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  cursor: text;
+}
+
+.canvas-note__editor:empty::before {
+  content: attr(data-placeholder);
+  white-space: pre-wrap;
+  color: var(--canvas-note-dim);
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+/* Empty note (not editing) shows the same Markdown syntax hints. */
+.canvas-note__placeholder {
+  white-space: pre-wrap;
+  color: var(--canvas-note-dim);
+  opacity: 0.65;
+  pointer-events: none;
+  user-select: none;
+}
+
+.canvas-note__edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: calc(12px * var(--canvas-inv, 1));
+  cursor: ew-resize;
+  z-index: 2;
+}
+
+.canvas-note__edge--left {
+  left: calc(-6px * var(--canvas-inv, 1));
+}
+
+.canvas-note__edge--right {
+  right: calc(-6px * var(--canvas-inv, 1));
+}
+
+.canvas-note.selected .canvas-note__edge::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(4px * var(--canvas-inv, 1));
+  height: calc(28px * var(--canvas-inv, 1));
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.canvas-note.selected:hover .canvas-note__edge::after {
+  opacity: 0.85;
+}
+
+/* Markdown inside notes */
+.canvas-note__body > :first-child {
+  margin-top: 0;
+}
+
+.canvas-note__body > :last-child {
+  margin-bottom: 0;
+}
+
+/* Editing uses the same DOM (and therefore the same Markdown styles) as the read view. */
+.canvas-note__editor > :first-child {
+  margin-top: 0;
+}
+
+.canvas-note__editor > :last-child {
+  margin-bottom: 0;
+}
+
+.canvas-note__body p {
+  margin: 0 0 0.7em;
+}
+
+.canvas-note__body h1,
+.canvas-note__body h2,
+.canvas-note__body h3,
+.canvas-note__body h4 {
+  margin: 0 0 0.45em;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.canvas-note__body h1 {
+  font-size: 1.35em;
+}
+
+.canvas-note__body h2 {
+  font-size: 1.18em;
+}
+
+.canvas-note__body h3 {
+  font-size: 1.05em;
+}
+
+.canvas-note__body ul,
+.canvas-note__body ol {
+  margin: 0 0 0.7em;
+  padding-left: 1.2em;
+}
+
+.canvas-note__body li {
+  margin: 0.15em 0;
+}
+
+.canvas-note__body code {
+  font-family: inherit;
+  font-size: 0.86em;
+  background: var(--canvas-note-code);
+  border-radius: 0.3em;
+  padding: 0.08em 0.32em;
+}
+
+.canvas-note__body pre {
+  margin: 0 0 0.7em;
+  padding: 0.6em 0.8em;
+  background: var(--canvas-note-code);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+.canvas-note__body pre code {
+  background: none;
+  padding: 0;
+}
+
+.canvas-note__body blockquote {
+  margin: 0 0 0.7em;
+  padding-left: 0.8em;
+  border-left: 3px solid var(--canvas-note-hair);
+  color: var(--canvas-note-dim);
+}
+
+.canvas-note__body a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.12em;
+  cursor: pointer;
+}
+
+.canvas-note__body hr {
+  border: 0;
+  border-top: 1px solid var(--canvas-note-hair);
+  margin: 0.8em 0;
+}
+
+.canvas-note__body li > ul,
+.canvas-note__body li > ol {
+  margin: 0.15em 0 0;
+}
+
+.canvas-note__body li > p {
+  margin: 0;
+}
+
+/* Images never overflow the card. */
+.canvas-note__body img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 0 0.5em;
+  border-radius: 8px;
+}
+
+/* GFM tables scroll horizontally inside the card instead of widening it. */
+.canvas-md-table {
+  margin: 0 0 0.7em;
+  overflow-x: auto;
+}
+
+.canvas-note__body table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.72em;
+  line-height: 1.4;
+}
+
+.canvas-note__body th,
+.canvas-note__body td {
+  padding: 0.3em 0.55em;
+  border: 1px solid var(--canvas-note-hair);
+  text-align: left;
+  vertical-align: top;
+}
+
+.canvas-note__body th {
+  font-weight: 700;
+  background: var(--canvas-note-code);
+}
+
+/* GFM task lists: hide the bullet and tint the checkbox with the accent colour. */
+.canvas-note__body li:has(> input[type='checkbox']) {
+  list-style: none;
+  margin-left: -1.05em;
+}
+
+.canvas-note__body li > input[type='checkbox'] {
+  margin: 0 0.45em 0 0;
+  vertical-align: middle;
+  accent-color: var(--accent);
+}
+
+/* ---- Floating action pill (title sizes / note actions) ---- */
+
+.canvas-tool {
+  /* Base position and the pop-out origin just below it, toward the node. */
+  --tool-base: translateX(-50%) scale(var(--canvas-inv, 1));
+  --tool-hidden: translate(-50%, calc(10px * var(--canvas-inv, 1)))
+    scale(calc(var(--canvas-inv, 1) * 0.92));
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  margin-bottom: calc(20px * var(--canvas-inv, 1));
+  transform: var(--tool-base);
+  transform-origin: center bottom;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--canvas-sizes-bg);
+  box-shadow: 0 0 0 1px var(--canvas-sizes-hair), var(--canvas-sizes-shadow);
+  white-space: nowrap;
+  z-index: 5;
+}
+
+/* Terminal tools can host a second independent pill (the detected agent
+   badge) to the right of the main action pill; the shelf keeps both centered
+   together as one floating cluster. */
+.canvas-tool-shelf {
+  --tool-base: translateX(-50%) scale(var(--canvas-inv, 1));
+  --tool-hidden: translate(-50%, calc(10px * var(--canvas-inv, 1)))
+    scale(calc(var(--canvas-inv, 1) * 0.92));
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  margin-bottom: calc(20px * var(--canvas-inv, 1));
+  transform: var(--tool-base);
+  transform-origin: center bottom;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  z-index: 5;
+}
+
+.canvas-tool-shelf > .canvas-tool {
+  position: static;
+  left: auto;
+  bottom: auto;
+  margin-bottom: 0;
+  transform: none;
+  animation: none;
+}
+
+.canvas-tool-shelf[data-state='open'] {
+  animation: canvas-tool-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.canvas-tool-shelf[data-state='closed'] {
+  pointer-events: none;
+  animation: canvas-tool-out 0.16s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+.canvas-terminal__agent-tool {
+  padding: 3px;
+}
+
+.canvas-terminal__agent-tool-icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+}
+
+/* Pop up from the node toward the pill position when it opens, and sink back on close. */
+.canvas-tool[data-state='open'] {
+  animation: canvas-tool-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.canvas-tool[data-state='closed'] {
+  pointer-events: none;
+  animation: canvas-tool-out 0.16s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes canvas-tool-in {
+  from {
+    opacity: 0;
+    transform: var(--tool-hidden);
+  }
+  to {
+    opacity: 1;
+    transform: var(--tool-base);
+  }
+}
+
+@keyframes canvas-tool-out {
+  from {
+    opacity: 1;
+    transform: var(--tool-base);
+  }
+  to {
+    opacity: 0;
+    transform: var(--tool-hidden);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-tool[data-state='open'],
+  .canvas-tool[data-state='closed'],
+  .canvas-tool-shelf[data-state='open'],
+  .canvas-tool-shelf[data-state='closed'] {
+    animation: none;
+  }
+}
+
+/* Formatting bar shown while a text node is being edited. */
+.canvas-format {
+  gap: 1px;
+}
+
+.canvas-format .canvas-size {
+  height: 26px;
+}
+
+/* Colour picker at the left of the title pill. */
+.canvas-color-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.canvas-color-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.canvas-color-btn:hover,
+.canvas-color-btn.open {
+  background: var(--canvas-sizes-hover);
+}
+
+.canvas-color-swatch {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background-color: var(--canvas-color-light, var(--text));
+  box-shadow:
+    0 0 0 1.5px var(--canvas-sizes-hair),
+    inset 0 0 0 1px rgb(0 0 0 / 0.08);
+}
+
+.dark .canvas-color-swatch {
+  background-color: var(--canvas-color-dark, var(--canvas-color-light, var(--text)));
+}
+
+.dark .canvas-color-dot:not(.canvas-color-recent-empty):not(.canvas-color-rainbow) {
+  background-color: var(--canvas-color-dark, var(--canvas-color-light));
+}
+
+.canvas-color-pop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--canvas-sizes-bg);
+  box-shadow:
+    0 0 0 1px var(--canvas-sizes-hair),
+    0 6px 20px rgb(0 0 0 / 0.14);
+}
+
+.canvas-color-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 20px);
+  gap: 6px;
+}
+
+.canvas-color-recent-empty {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--canvas-sizes-hair);
+  opacity: 0.7;
+  cursor: default;
+}
+
+.canvas-color-recent-empty:hover {
+  transform: none;
+}
+
+.canvas-color-dot {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background-color: var(--canvas-color-light);
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.08);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.canvas-color-dot:hover {
+  transform: scale(1.12);
+}
+
+.canvas-color-dot.on {
+  box-shadow:
+    0 0 0 2px var(--canvas-sizes-bg),
+    0 0 0 3.5px var(--accent);
+}
+
+.canvas-color-dot.canvas-color-rainbow {
+  position: relative;
+  display: block;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  cursor: pointer;
+  background: conic-gradient(
+    from 0deg,
+    #ff3b30,
+    #ff9500,
+    #ffcc00,
+    #34c759,
+    #00c7be,
+    #007aff,
+    #5856d6,
+    #af52de,
+    #ff2d55,
+    #ff3b30
+  );
+  box-shadow:
+    0 0 0 1.5px var(--canvas-sizes-hair),
+    inset 0 0 0 1px rgb(0 0 0 / 0.08);
+}
+
+.canvas-color-rainbow input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* Numeric font-size control for titles. */
+.canvas-size-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 26px;
+  padding: 0 8px 0 4px;
+  border-radius: 999px;
+}
+
+.canvas-size-field:focus-within {
+  background: var(--canvas-sizes-hover);
+}
+
+.canvas-size-input {
+  width: 4ch;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--canvas-title-font);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  appearance: textfield;
+  -moz-appearance: textfield;
+  user-select: text;
+}
+
+.canvas-size-input::-webkit-outer-spin-button,
+.canvas-size-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.canvas-size-unit {
+  color: var(--canvas-sizes-fg);
+  font-family: var(--canvas-title-font);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+/* Canvas text selection: Notion-like translucent tint only — text colour stays unchanged. */
+.canvas-page ::selection {
+  background-color: #2383e224 !important;
+  color: currentColor !important;
+}
+
+.dark .canvas-page ::selection {
+  background-color: #ffffff24 !important;
+  color: currentColor !important;
+}
+
+/* Windows / Notion style marquee selection rectangle. */
+.canvas-marquee {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 20;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  box-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.35);
+  will-change: transform, width, height;
+}
+
+/* While dragging, promote only the dragged/selected nodes to the compositor;
+   promoting every node would force all web iframes onto layers too. */
+.canvas-page__stage.is-dragging .canvas-text.selected {
+  will-change: transform;
+}
+
+/* Smart alignment guides shown while dragging nodes. They use a 1px base box
+   and compositor-only transforms; JS scales length/thickness to stay crisp. */
+.canvas-guide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 30;
+  display: none;
+  width: 1px;
+  height: 1px;
+  transform-origin: 0 0;
+  pointer-events: none;
+  background: #ff3b6b;
+  will-change: transform;
+}
+
+/* Title resize handles: all eight are identical squares with the same visual dot.
+   Invisible hit zone is 20px; the dot is a 12px square centred on the selection ring. */
+.canvas-title__handle {
+  position: absolute;
+  z-index: 6;
+  width: calc(20px * var(--canvas-inv, 1));
+  height: calc(20px * var(--canvas-inv, 1));
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  touch-action: none;
+}
+
+.canvas-title.selected:hover .canvas-title__handle,
+.canvas-note.selected:hover .canvas-title__handle,
+.canvas-media.selected:hover .canvas-title__handle,
+.canvas-web.selected:hover .canvas-title__handle,
+.canvas-terminal.selected:hover .canvas-title__handle {
+  opacity: 1;
+}
+
+.canvas-title__handle::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  box-sizing: border-box;
+  width: calc(12px * var(--canvas-inv, 1));
+  height: calc(12px * var(--canvas-inv, 1));
+  transform: translate(-50%, -50%);
+  border: calc(1.5px * var(--canvas-inv, 1)) solid var(--accent);
+  border-radius: calc(3.5px * var(--canvas-inv, 1));
+  background: var(--canvas-sizes-bg);
+}
+
+.canvas-title__handle--n {
+  top: calc(-8px * var(--canvas-inv, 1));
+  left: 50%;
+  cursor: ns-resize;
+}
+
+.canvas-title__handle--s {
+  top: calc(100% + 8px * var(--canvas-inv, 1));
+  left: 50%;
+  cursor: ns-resize;
+}
+
+.canvas-title__handle--e {
+  top: 50%;
+  left: calc(100% + 8px * var(--canvas-inv, 1));
+  cursor: ew-resize;
+}
+
+.canvas-title__handle--w {
+  top: 50%;
+  left: calc(-8px * var(--canvas-inv, 1));
+  cursor: ew-resize;
+}
+
+/* Corner dots sit on the rounded ring's arc midpoint: the ring has an 8px
+   gap and 12px radius, so its corner midpoint is ~4.485px outside the box. */
+.canvas-title__handle--ne {
+  top: calc(-4.485px * var(--canvas-inv, 1));
+  left: calc(100% + 4.485px * var(--canvas-inv, 1));
+  cursor: nesw-resize;
+}
+
+.canvas-title__handle--nw {
+  top: calc(-4.485px * var(--canvas-inv, 1));
+  left: calc(-4.485px * var(--canvas-inv, 1));
+  cursor: nwse-resize;
+}
+
+.canvas-title__handle--se {
+  top: calc(100% + 4.485px * var(--canvas-inv, 1));
+  left: calc(100% + 4.485px * var(--canvas-inv, 1));
+  cursor: nwse-resize;
+}
+
+.canvas-title__handle--sw {
+  top: calc(100% + 4.485px * var(--canvas-inv, 1));
+  left: calc(-4.485px * var(--canvas-inv, 1));
+  cursor: nesw-resize;
+}
+
+/* Note handles sit on the card's own rounded border (no 8px ring gap):
+   edge handles on the border midpoints, corner handles on the arc midpoints
+   of the 10px card radius (~2.93px inside the box corner). */
+.canvas-note .canvas-title__handle--n {
+  top: 0;
+  left: 50%;
+}
+
+.canvas-note .canvas-title__handle--s {
+  top: 100%;
+  left: 50%;
+}
+
+.canvas-note .canvas-title__handle--w {
+  top: 50%;
+  left: 0;
+}
+
+.canvas-note .canvas-title__handle--e {
+  top: 50%;
+  left: 100%;
+}
+
+.canvas-note .canvas-title__handle--nw {
+  top: calc(3px * var(--canvas-inv, 1));
+  left: calc(3px * var(--canvas-inv, 1));
+  cursor: nwse-resize;
+}
+
+.canvas-note .canvas-title__handle--ne {
+  top: calc(3px * var(--canvas-inv, 1));
+  left: calc(100% - 3px * var(--canvas-inv, 1));
+  cursor: nesw-resize;
+}
+
+.canvas-note .canvas-title__handle--sw {
+  top: calc(100% - 3px * var(--canvas-inv, 1));
+  left: calc(3px * var(--canvas-inv, 1));
+  cursor: nesw-resize;
+}
+
+.canvas-note .canvas-title__handle--se {
+  top: calc(100% - 3px * var(--canvas-inv, 1));
+  left: calc(100% - 3px * var(--canvas-inv, 1));
+  cursor: nwse-resize;
+}
+
+.canvas-size {
+  min-width: 34px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--canvas-sizes-fg);
+  font-family: var(--canvas-title-font);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.canvas-size:hover {
+  background: var(--canvas-sizes-hover);
+  color: var(--text);
+}
+
+.canvas-size.on {
+  background: var(--canvas-sizes-on-bg);
+  color: var(--canvas-sizes-on-fg);
+}
+
+.canvas-size--danger:hover {
+  color: #dc2626;
+}
+
+/* Trash button uses Arc UI's HoldToConfirmIconButton: holding fills the button
+   from left to right before deleting, releasing early rewinds it. */
+.canvas-hold-wrap {
+  display: inline-flex;
+}
+
+.canvas-hold {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.canvas-hold .hold-confirm__surface,
+.canvas-hold .hold-confirm__fill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.canvas-hold .hold-confirm__fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: #dc2626;
+  color: #ffffff;
+  pointer-events: none;
+}
+
+.canvas-hold:hover:not(:disabled) {
+  background: var(--canvas-sizes-hover);
+  color: #dc2626;
+}
+
+.canvas-hold[data-state='holding'] {
+  color: #dc2626;
+}
+
+.canvas-size--icon {
+  min-width: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+.canvas-size__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Only popped when the icon actually swaps (copy success), not on toolbar mount. */
+.canvas-size__icon--anim {
+  animation: canvas-icon-pop 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes canvas-icon-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-size__icon--anim {
+    animation: none;
+  }
+}
+
+.canvas-size--icon.copied {
+  color: #16a34a;
+}
+
+.canvas-size--icon.is-active {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.canvas-size--icon.copied:hover {
+  color: #16a34a;
+}
+
+.canvas-size-sep {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--canvas-sizes-hair);
+}
+
+/* DevTools attached to a canvas web node: lives in the node's world-space
+   transform so it pans/zooms with the canvas and moves/deletes with its page. */
+.canvas-web--devtools {
+  z-index: 38;
+}
+
+.canvas-devtools-node {
+  position: absolute;
+  top: 0;
+  left: calc(100% + 12px);
+  z-index: 2;
+  width: 560px;
+  height: max(100%, 420px);
+}
+
+.canvas-devtools-node__veil {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border-radius: 10px;
+  background: transparent;
+  cursor: default;
+}
+
+/* Attached DevTools resize handles sit above the veil/iframe so both
+   dimensions stay adjustable, including while the page is being operated. */
+.canvas-devtools-node__resize {
+  position: absolute;
+  z-index: 7;
+  touch-action: none;
+}
+
+.canvas-devtools-node__resize--e {
+  top: 0;
+  right: calc(-5px * var(--canvas-inv, 1));
+  width: calc(10px * var(--canvas-inv, 1));
+  height: 100%;
+  cursor: ew-resize;
+}
+
+.canvas-devtools-node__resize--s {
+  left: 0;
+  bottom: calc(-5px * var(--canvas-inv, 1));
+  width: 100%;
+  height: calc(10px * var(--canvas-inv, 1));
+  cursor: ns-resize;
+}
+
+.canvas-devtools-node__resize--se {
+  right: calc(-6px * var(--canvas-inv, 1));
+  bottom: calc(-6px * var(--canvas-inv, 1));
+  width: calc(18px * var(--canvas-inv, 1));
+  height: calc(18px * var(--canvas-inv, 1));
+  cursor: nwse-resize;
+}
+
+.canvas-devtools-node__resize--se::after {
+  content: '';
+  position: absolute;
+  right: calc(5px * var(--canvas-inv, 1));
+  bottom: calc(5px * var(--canvas-inv, 1));
+  width: calc(12px * var(--canvas-inv, 1));
+  height: calc(12px * var(--canvas-inv, 1));
+  opacity: 0.55;
+  background: linear-gradient(
+    135deg,
+    transparent 0 45%,
+    var(--muted) 45% 52%,
+    transparent 52% 62%,
+    var(--muted) 62% 69%,
+    transparent 69%
+  );
+  transition: opacity 0.12s ease;
+}
+
+.canvas-devtools-node__resize--se:hover::after {
+  opacity: 0.95;
+}
+
+/* When the web node is not in interactive mode, the attached DevTools ignores
+   pointer input entirely (no hover, clicks, focus or scrolling inside it). The
+   wrapper/veil still receives pointer events so the node can be selected,
+   dragged or double-clicked into interactive mode. */
+.canvas-devtools-node:not(.is-interactive) .canvas-devtools {
+  pointer-events: none;
+  user-select: none;
+}
+
+.canvas-devtools.canvas-devtools--attached {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  max-height: none;
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 1px 2px rgb(16 24 40 / 0.04),
+    0 4px 12px rgb(16 24 40 / 0.06);
+}
+
+.dark .canvas-devtools.canvas-devtools--attached {
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.08),
+    0 6px 16px rgb(0 0 0 / 0.25);
+}
+
+.canvas-devtools.canvas-devtools--attached .canvas-devtools__header {
+  height: 34px;
+}
+
+/* In-canvas Web DevTools: the official Chromium DevTools front-end rendered in
+   an iframe inside the canvas viewport (independent of canvas zoom/pan). */
+.canvas-devtools {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  width: min(760px, calc(100% - 28px));
+  height: min(480px, calc(100% - 28px));
+  max-width: calc(100% - 28px);
+  max-height: calc(100% - 28px);
+  min-width: 380px;
+  min-height: 240px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 18px 48px rgb(0 0 0 / 0.22);
+  font:
+    12px/1.4 system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  cursor: default;
+}
+
+.dark .canvas-devtools {
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.09),
+    0 20px 54px rgb(0 0 0 / 0.5);
+}
+
+.canvas-devtools.is-maximized {
+  inset: 10px;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+}
+
+.canvas-devtools__header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  padding: 0 6px 0 11px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in oklab, var(--text) 3%, var(--panel));
+}
+
+.canvas-devtools__title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+}
+
+.canvas-devtools__heading {
+  flex: none;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.canvas-devtools__page {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.canvas-devtools__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.canvas-devtools__icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.canvas-devtools__icon-btn:hover {
+  background: color-mix(in oklab, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+.canvas-devtools__close:hover {
+  background: color-mix(in oklab, #dc2626 14%, transparent);
+  color: #dc2626;
+}
+
+.canvas-devtools__stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: #ffffff;
+}
+
+.dark .canvas-devtools__stage {
+  background: #1e1e1e;
+}
+
+.canvas-devtools__frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+}
+
+.canvas-devtools__overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+  background: color-mix(in oklab, var(--panel) 92%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.canvas-devtools__overlay--error {
+  color: var(--text);
+}
+
+.canvas-devtools__spinner {
+  animation: canvas-devtools-spin 0.8s linear infinite;
+}
+
+@keyframes canvas-devtools-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.canvas-devtools__retry {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 12px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.canvas-devtools__retry:hover {
+  background: color-mix(in oklab, var(--text) 6%, var(--panel));
+}
+
+.canvas-devtools__resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  touch-action: none;
+  opacity: 0.55;
+  background: linear-gradient(
+    135deg,
+    transparent 0 45%,
+    var(--muted) 45% 52%,
+    transparent 52% 62%,
+    var(--muted) 62% 69%,
+    transparent 69%
+  );
+}
+
+.canvas-devtools__resize:hover {
+  opacity: 0.95;
+}
+
+/* Workspace delete confirmation dialog (screen-constant chrome). */
+.canvas-confirm-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(0 0 0 / 0.28);
+}
+
+.canvas-confirm {
+  width: min(420px, calc(100% - 32px));
+  box-sizing: border-box;
+  padding: 18px 18px 14px;
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line),
+    0 14px 40px rgb(0 0 0 / 0.22);
+  font-family: var(--canvas-title-font);
+  text-align: left;
+}
+
+.canvas-confirm__title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.canvas-confirm__desc {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  margin-bottom: 18px;
+}
+
+.canvas-confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.canvas-confirm__btn {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--canvas-sizes-bg);
+  color: var(--text);
+  box-shadow: inset 0 0 0 0.5px var(--canvas-sizes-hair);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.canvas-confirm__btn:hover {
+  background: color-mix(in oklab, var(--text) 8%, var(--canvas-sizes-bg));
+}
+
+.canvas-confirm__btn--danger {
+  background: var(--danger-fg, #dc2626);
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.canvas-confirm__btn--danger:hover {
+  background: color-mix(in oklab, var(--danger-fg, #dc2626) 86%, black);
+}

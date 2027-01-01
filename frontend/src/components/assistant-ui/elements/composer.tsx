@@ -4,6 +4,7 @@ import {
   forwardRef,
   type ComponentProps,
   type ComponentPropsWithoutRef,
+  type ReactNode,
   type RefObject,
   useCallback,
   useLayoutEffect,
@@ -11,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { ArcTooltip, ArcTooltipProvider } from "../../arc/tooltip/tooltip";
 import {
   ArrowUpIcon,
   CheckIcon,
@@ -61,7 +63,9 @@ export interface ComposerPerson {
 
 export interface ComposerModel {
   name: string;
-  /** 可选的右侧说明（价格、上下文长度等）。不传则只显示名字。 */
+  /** Leading brand / agent icon. Independent slot, same reason as ComposerModelTrigger's icon. */
+  icon?: ReactNode;
+  /** Optional right-side note (price, context length, etc.). If omitted, only the name is shown. */
   meta?: string;
 }
 
@@ -502,49 +506,115 @@ export function ComposerAttachButton({
 
 export function ComposerModelTrigger({
   model,
+  icon,
+  hint,
   open,
+  compact = false,
   className,
   ...props
 }: Omit<ComponentProps<"button">, "children"> & {
   model: string;
+  /**
+   * Model brand icon (from model-icon.tsx).
+   *
+   * An independent slot rather than letting the caller splice the icon into the
+   * model string: model is plain text, splicing would render it as literal text.
+   * The icon needs fixed size and brand color, so it must be an independent element.
+   */
+  icon?: ReactNode;
+  /**
+   * Supplementary info after the model name (here, reasoning effort).
+   *
+   * Why inside the trigger rather than letting the caller splice it into model:
+   * the two need different visual weight — model name is primary, effort is
+   * secondary; together they'd be the same color and weight, reading as one long
+   * string. Here it renders as a separate muted small label.
+   */
+  hint?: string;
   open: boolean;
+  /** In narrow containers keep only the icon, with the name in title as a hover tooltip. */
+  compact?: boolean;
 }) {
-  return (
+  /* In icon mode the button has only the icon; on hover a uniform-style tooltip restores the name. */
+  const tooltip = hint ? `${model} · ${hint}` : model;
+  const button = (
     <button
       type="button"
       aria-expanded={open}
+      data-compact={compact || undefined}
       data-slot="composer-model-trigger"
       className={cn(
-        "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground/90 dark:hover:bg-foreground/[0.09] flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] transition-colors",
+        "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground/90 dark:hover:bg-foreground/[0.09] flex h-8 items-center rounded-full text-[12.5px] transition-colors",
+        /* Icon mode shrinks to a 32px round button: no px-3 horizontal padding,
+           otherwise two "icon-only" triggers still add up to 80+px and
+           crowd the input and the mode button on the left. */
+        compact ? "w-8 justify-center px-0" : "gap-1.5 px-3",
         className,
       )}
       {...props}
     >
-      {model}
-      <ChevronDownIcon className="size-3 opacity-60" />
+      {icon ? (
+        <span className="flex size-4 shrink-0 items-center justify-center">
+          {icon}
+        </span>
+      ) : null}
+      {compact ? null : model}
+      {!compact && hint ? (
+        <span className="opacity-60">{hint}</span>
+      ) : null}
+      {/* Flip the arrow when expanded.
+       *
+       * Use rotate instead of swapping to ChevronUp: swapping icons makes the whole
+       * button width jitter on expand/collapse (the two glyphs don't have the same
+       * width), while rotation is purely visual and doesn't change layout at all.
+       *
+       * Why inline style instead of Tailwind `rotate-180`:
+       * Tailwind v4 implements rotate as an independent CSS property (not
+       * transform), and this rule wasn't generated in this project's build output —
+       * measured: the class is applied but the element doesn't rotate at all.
+       * Inline transform doesn't depend on any class generation, so behavior is deterministic.
+       *
+       * duration and easing curve match the menu (200ms cubic-bezier(0.23,1,0.32,1)),
+       * so the arrow and menu enter/exit on the same rhythm. */}
+      {compact ? null : (
+      <ChevronDownIcon
+        className="size-3 opacity-60 transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
+        style={{ transform: open ? 'rotate(180deg)' : 'rotate(0deg)' }}
+      />
+      )}
     </button>
+  );
+  if (!compact) return button;
+  return (
+    <ArcTooltipProvider>
+      <ArcTooltip content={tooltip} side="top">
+        {button}
+      </ArcTooltip>
+    </ArcTooltipProvider>
   );
 }
 
 export function ComposerModelItem({
   entry,
   selected,
+  active = selected,
   ...props
 }: Omit<ComponentProps<"button">, "children"> & {
   entry: ComposerModel;
   selected: boolean;
+  /** Keyboard cursor highlight; defaults to the selected row, pass when tracking cursor separately. */
+  active?: boolean;
 }) {
   return (
-    <ComposerMenuItem active={selected} {...props}>
-      <span className="flex-1 text-start">{entry.name}</span>
-      {/* meta 是可选的。没有就不渲染这一列，而不是渲染一个空 span ——
-          空 span 仍然会占位（flex-1 的名字列已经把它推开），
-          结果就是右边多出一段莫名其妙的空白。 */}
-      {entry.meta ? (
-        <span className={cn(mono, "text-muted-foreground tabular-nums")}>
-          {entry.meta}
+    <ComposerMenuItem active={active} {...props}>
+      {/* Leading icon (model brand / agent mark). Same slot set as ComposerModelTrigger's icon:
+          fixed 16px centered; not rendered when absent, name shifts left naturally. */}
+      {entry.icon ? (
+        <span className="flex size-4 shrink-0 items-center justify-center">
+          {entry.icon}
         </span>
       ) : null}
+      <span className="flex-1 text-start">{entry.name}</span>
       <span className="flex w-4 justify-end">
         {selected && (
           <CheckIcon className="fade-in zoom-in-90 animate-in size-3.5 duration-200 motion-reduce:animate-none" />

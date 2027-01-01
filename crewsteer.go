@@ -1,0 +1,794 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// errAgentInterrupted means the current turn was cancelled by the user's pause/stop;
+// the outer scheduling loop decides whether to wait for resume, rerun, or stop, instead of treating it as an execution failure.
+var errAgentInterrupted = errors.New("agent turn interrupted by steer")
+
+// cloneCrewAgent deep-copies a display tree so internal mutable state isn't exposed directly to the frontend.
+func cloneCrewAgent(a CrewAgent) CrewAgent {
+	out := a
+	if a.Tools != nil {
+		out.Tools = append([]CrewTool(nil), a.Tools...)
+	}
+	if a.Approval != nil {
+		ap := *a.Approval
+		if a.Approval.Detail != nil {
+			ap.Detail = append([]string(nil), a.Approval.Detail...)
+		}
+		out.Approval = &ap
+	}
+	if len(a.Children) > 0 {
+		out.Children = make([]CrewAgent, len(a.Children))
+		for i, child := range a.Children {
+			out.Children[i] = cloneCrewAgent(child)
+		}
+	}
+	if len(a.Timeline) > 0 {
+		out.Timeline = append([]CrewTimelineStep(nil), a.Timeline...)
+	}
+	return out
+}
+
+// ActiveCrewRunID returns the run id currently active for a Crew; empty string if none.
+func (c *CrewService) ActiveCrewRunID(crewID string) string {
+	crewID = strings.TrimSpace(crewID)
+	if crewID == "" {
+		return ""
+	}
+	c.mu.RLock()
+	runs := make([]*crewRun, 0, len(c.runs))
+	for _, r := range c.runs {
+		runs = append(runs, r)
+	}
+	c.mu.RUnlock()
+
+	var best *crewRun
+	for _, r := range runs {
+		id := runCrewID(r)
+		if id != crewID {
+			continue
+		}
+		status := runLeadStatus(r)
+		if status != "active" && status != "pending" && status != "waiting" && status != "paused" {
+			continue
+		}
+		if best == nil || r.started > best.started {
+			best = r
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return best.id
+}
+
+// LatestCrewRunID returns the current or most recent run id of a Crew.
+//
+// When switching Crews the frontend uses it to restore that Crew's run tree: an active run
+// takes priority; otherwise show the most recent finished run (instead of falling back to the
+// static idle tree). Returns empty string if it has never run.
+func (c *CrewService) LatestCrewRunID(crewID string) string {
+	crewID = strings.TrimSpace(crewID)
+	if crewID == "" {
+		return ""
+	}
+	c.mu.RLock()
+	runs := make([]*crewRun, 0, len(c.runs))
+	for _, r := range c.runs {
+		runs = append(runs, r)
+	}
+	c.mu.RUnlock()
+
+	var best *crewRun
+	bestActive := false
+	for _, r := range runs {
+		id := runCrewID(r)
+		if id != crewID {
+			continue
+		}
+		status := runLeadStatus(r)
+		active := status == "active" || status == "pending" || status == "waiting" || status == "paused"
+		if best == nil ||
+			(active && !bestActive) ||
+			(active == bestActive && r.started > best.started) {
+			best = r
+			bestActive = active
+		}
+	}
+	if best == nil {
+		return c.archivedLatestCrewRunID(crewID)
+	}
+	return best.id
+}
+
+func runCrewID(r *crewRun) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.crewID
+}
+
+func runLeadStatus(r *crewRun) string {
+	r.mu.RLock()
+	lead := r.lead
+	r.mu.RUnlock()
+	if lead == nil {
+		return ""
+	}
+	lead.mu.Lock()
+	defer lead.mu.Unlock()
+	return lead.state.Status
+}
+
+// findRunNode looks up the lead or a member by node id in active/finished runs.
+func (c *CrewService) findRunNode(agentID string) (*crewRun, *crewNode, bool) {
+	c.mu.RLock()
+	runs := make([]*crewRun, 0, len(c.runs))
+	for _, r := range c.runs {
+		runs = append(runs, r)
+	}
+	c.mu.RUnlock()
+
+	for _, r := range runs {
+		r.mu.RLock()
+		lead := r.lead
+		nodes := append([]*crewNode(nil), r.nodes...)
+		r.mu.RUnlock()
+		if lead != nil && lead.id == agentID {
+			return r, lead, true
+		}
+		for _, n := range nodes {
+			if n.id == agentID {
+				return r, n, false
+			}
+		}
+	}
+	return nil, nil, false
+}
+
+// Steer handles actions from the detail panel and sidebar Composer: send message, switch model, pause, resume, stop, approve, decline, retry.
+func (c *CrewService) Steer(agentID string, action string, message string) string {
+	if strings.HasPrefix(agentID, "sub:") {
+		if msg, ok := c.steerSubagent(agentID, action); ok {
+			return msg
+		}
+	}
+	if run, node, isLead := c.findRunNode(agentID); run != nil {
+		return c.steerLive(run, node, isLead, action, message)
+	}
+	if action == "model" {
+		if msg, ok := c.setSavedCrewAgentModel(agentID, message); ok {
+			return msg
+		}
+	}
+
+	// Not a real run: act on the original demo tree so buttons work in Demo too.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.demo == nil {
+		started := c.now().Add(-12 * time.Minute).UnixMilli()
+		tree := demoTree(started)
+		c.demo = &tree
+	}
+	if msg, ok := steerDemoAgent(c.demo, agentID, action, message, c.now().UnixMilli()); ok {
+		return msg
+	}
+	return "没有找到 agent：" + agentID
+}
+
+// steerSubagent handles actions on subagent cards. Currently only stopping ACP-native subagents is supported:
+// subagent ids look like sub:<member node id>:<child session id>, generated by crewservice.snapshot.
+func (c *CrewService) steerSubagent(agentID, action string) (string, bool) {
+	if action != "stop" {
+		return "子代理只支持停止", true
+	}
+	c.mu.RLock()
+	runs := make([]*crewRun, 0, len(c.runs))
+	for _, r := range c.runs {
+		runs = append(runs, r)
+	}
+	c.mu.RUnlock()
+	for _, r := range runs {
+		r.mu.RLock()
+		nodes := append([]*crewNode(nil), r.nodes...)
+		r.mu.RUnlock()
+		for _, n := range nodes {
+			prefix := "sub:" + n.id + ":"
+			if !strings.HasPrefix(agentID, prefix) {
+				continue
+			}
+			childID := strings.TrimPrefix(agentID, prefix)
+			n.mu.Lock()
+			ctrl := n.subagentCtrl
+			n.mu.Unlock()
+			if ctrl == nil {
+				return "子代理已结束", true
+			}
+			if err := ctrl.Cancel(childID); err != nil {
+				return err.Error(), true
+			}
+			return "已请求停止子代理", true
+		}
+	}
+	return "没有找到子代理", true
+}
+
+// SetCrewPaused pauses or resumes the entire run: the lead and currently executing members pause/resume together.
+//
+// Pausing only freezes the run, it doesn't cancel it. An in-flight turn is interrupted and
+// stays at paused; resuming re-initiates the same turn. Nodes waiting for approval and nodes
+// not yet dispatched are unaffected.
+func (c *CrewService) SetCrewPaused(projectID string, paused bool) (string, error) {
+	c.mu.RLock()
+	run := c.runs[projectID]
+	c.mu.RUnlock()
+	if run == nil {
+		return "", fmt.Errorf("没有这个运行")
+	}
+
+	run.mu.RLock()
+	lead := run.lead
+	nodes := append([]*crewNode(nil), run.nodes...)
+	prepared := run.prepared
+	run.mu.RUnlock()
+	all := append([]*crewNode(nil), nodes...)
+	if lead != nil {
+		all = append(all, lead)
+	}
+
+	changed := 0
+	for _, n := range all {
+		n.mu.Lock()
+		if paused {
+			if n.state.Status == "active" {
+				n.paused = true
+				n.interrupted = true
+				n.pauseNote = ""
+				n.state.Status = "paused"
+				n.state.Activity = "已暂停"
+				cancel := n.cancel
+				n.mu.Unlock()
+				if cancel != nil {
+					cancel()
+				}
+				changed++
+				continue
+			}
+		} else if n.paused {
+			n.paused = false
+			n.pauseNote = ""
+			n.lastProgress = c.now().UnixMilli()
+			if n.state.Status == "paused" {
+				n.state.Status = "active"
+				n.state.Activity = "继续执行"
+			}
+			changed++
+		}
+		n.mu.Unlock()
+	}
+	if !paused && prepared {
+		run.mu.Lock()
+		run.prepared = false
+		run.mu.Unlock()
+		c.ensureCrewGuardWatch(run)
+	}
+	c.emitUpdate(run.id)
+	if changed == 0 {
+		if paused {
+			return "没有可暂停的节点", nil
+		}
+		return "当前没有暂停的节点", nil
+	}
+	if paused {
+		return "已暂停", nil
+	}
+	return "已继续", nil
+}
+
+func (c *CrewService) steerLive(run *crewRun, node *crewNode, isLead bool, action string, message string) string {
+	switch action {
+	case "message":
+		message = strings.TrimSpace(message)
+		if message == "" {
+			return "消息不能为空"
+		}
+		node.mu.Lock()
+		node.pendingMessages = append(node.pendingMessages, message)
+		if node.state.Status == "active" {
+			node.state.Activity = "收到消息"
+		}
+		node.mu.Unlock()
+		c.emitUpdate(run.id)
+		return "已发送消息给 " + node.name
+
+	case "model":
+		return c.setLiveNodeModel(run, node, isLead, message)
+
+	case "pause":
+		node.mu.Lock()
+		if node.state.Status != "active" {
+			status := node.state.Status
+			node.mu.Unlock()
+			return node.name + " 当前状态（" + status + "）无法暂停"
+		}
+		node.paused = true
+		node.interrupted = true
+		node.pauseNote = ""
+		node.state.Status = "paused"
+		node.state.Activity = "已暂停"
+		cancel := node.cancel
+		node.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		c.emitUpdate(run.id)
+		return "已暂停 " + node.name
+
+	case "resume":
+		node.mu.Lock()
+		paused := node.paused
+		if paused {
+			node.paused = false
+			node.stopped = false
+			node.pauseNote = ""
+			node.lastProgress = c.now().UnixMilli()
+			node.state.Status = "active"
+			node.state.Activity = "继续执行"
+			node.state.Error = ""
+		}
+		node.mu.Unlock()
+		if !paused {
+			return node.name + " 当前不是暂停状态"
+		}
+		c.emitUpdate(run.id)
+		return "已继续 " + node.name
+
+	case "stop":
+		node.mu.Lock()
+		node.stopped = true
+		node.paused = false
+		node.interrupted = true
+		node.state.Status = "stopped"
+		node.state.Activity = "已停止"
+		node.state.Error = ""
+		cancel := node.cancel
+		node.mu.Unlock()
+		abortNodeApproval(node)
+		if cancel != nil {
+			cancel()
+		}
+		if isLead {
+			// Stopping the lead means stopping the entire run: stop running members too.
+			run.mu.RLock()
+			runCancel := run.cancel
+			nodes := append([]*crewNode(nil), run.nodes...)
+			run.mu.RUnlock()
+			if runCancel != nil {
+				runCancel()
+			}
+			for _, n := range nodes {
+				n.mu.Lock()
+				if n.state.Status == "active" || n.state.Status == "pending" ||
+					n.state.Status == "waiting" || n.state.Status == "paused" {
+					n.stopped = true
+					n.paused = false
+					n.interrupted = true
+					n.state.Status = "stopped"
+					n.state.Activity = "已停止"
+					n.state.Error = ""
+					if n.cancel != nil {
+						n.cancel()
+					}
+				}
+				n.mu.Unlock()
+				abortNodeApproval(n)
+			}
+		}
+		c.emitUpdate(run.id)
+		return "已停止 " + node.name
+
+	case "approve", "approve_always", "decline":
+		node.mu.Lock()
+		// ACP permission request in a real run: send the user's decision back to the waiting agent.
+		if ch := node.approvalCh; ch != nil {
+			chosen := node.declineOption
+			switch action {
+			case "approve":
+				chosen = node.approveOption
+			case "approve_always":
+				chosen = node.alwaysOption
+				if chosen == "" {
+					node.mu.Unlock()
+					return node.name + " 当前操作不支持始终允许"
+				}
+			}
+			node.approvalCh = nil
+			node.approval = nil
+			node.approveOption = ""
+			node.declineOption = ""
+			node.alwaysOption = ""
+			node.state.Status = "active"
+			node.state.Error = ""
+			switch action {
+			case "approve":
+				node.state.Activity = "已批准，继续执行"
+			case "approve_always":
+				node.state.Activity = "已始终允许，继续执行"
+			default:
+				node.state.Activity = "已拒绝，继续执行"
+			}
+			node.mu.Unlock()
+			select {
+			case ch <- chosen:
+			default:
+			}
+			c.appendRunEvent(run, CrewEvent{
+				Kind:     "approval_resolved",
+				Node:     node.id,
+				NodeName: node.name,
+				Reason:   action,
+			})
+			c.emitUpdate(run.id)
+			switch action {
+			case "approve":
+				return "已批准 " + node.name
+			case "approve_always":
+				return "已始终允许 " + node.name
+			default:
+				return "已拒绝 " + node.name
+			}
+		}
+		if node.state.Status != "waiting" {
+			node.mu.Unlock()
+			return node.name + " 没有待批准的操作"
+		}
+		if action == "approve" || action == "approve_always" {
+			node.state.Status = "active"
+			if action == "approve_always" {
+				node.state.Activity = "已始终允许，继续执行"
+			} else {
+				node.state.Activity = "已批准，继续执行"
+			}
+			node.state.Error = ""
+		} else {
+			node.stopped = true
+			node.state.Status = "stopped"
+			node.state.Activity = "已拒绝"
+			node.state.Error = ""
+		}
+		node.mu.Unlock()
+		c.emitUpdate(run.id)
+		switch action {
+		case "approve":
+			return "已批准 " + node.name
+		case "approve_always":
+			return "已始终允许 " + node.name
+		default:
+			return "已拒绝 " + node.name
+		}
+
+	case "retry":
+		node.mu.Lock()
+		status := node.state.Status
+		if status != "failed" && status != "stopped" {
+			node.mu.Unlock()
+			return node.name + " 当前无需重试"
+		}
+		if !node.hasLastSpec {
+			node.mu.Unlock()
+			return node.name + " 没有可重试的任务"
+		}
+		spec := node.lastSpec
+		node.paused = false
+		node.stopped = false
+		node.pauseNote = ""
+		node.lastProgress = c.now().UnixMilli()
+		node.state.Status = "active"
+		node.state.Activity = "重试中"
+		node.state.Error = ""
+		node.state.Ended = 0
+		node.mu.Unlock()
+		c.emitUpdate(run.id)
+		go c.retryCrewNode(run, node, spec)
+		return "已重试 " + node.name
+
+	default:
+		return "未知操作：" + action
+	}
+}
+
+// setLiveNodeModel switches the model of a running node. If a turn is currently executing, it is
+// interrupted and rerun with the new model (sharing the interrupted retry path with pause/resume);
+// idle or waiting nodes only change config, taking effect on the next execution. The model is also
+// written back to the Crew definition so future runs use it too.
+func (c *CrewService) setLiveNodeModel(run *crewRun, node *crewNode, isLead bool, model string) string {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return "模型不能为空"
+	}
+	agent := node.agent
+	limit := 0
+	if agent != "" {
+		limit = c.ensureModelContextLimit(agent, model)
+	} else {
+		limit = c.ModelContextLimit(model)
+	}
+
+	node.mu.Lock()
+	name := node.name
+	restart := false
+	if node.model != model || node.state.Model != model {
+		node.model = model
+		if node.hasLastSpec {
+			node.lastSpec.Model = model
+		}
+		node.state.Model = model
+		node.state.ContextLimit = limit
+		node.state.Context = 0
+		node.state.ContextUsed = 0
+		node.state.ContextEstimated = false
+		cancel := node.cancel
+		if node.state.Status == "active" && cancel != nil && !node.paused && !node.stopped {
+			node.interrupted = true
+			restart = true
+		}
+	}
+	node.mu.Unlock()
+
+	if isLead {
+		run.mu.Lock()
+		run.leadDef.Model = model
+		run.mu.Unlock()
+	}
+	if run.crewID != "" {
+		c.persistCrewAgentModel(run, node, isLead, model)
+	}
+	if restart {
+		node.mu.Lock()
+		cancel := node.cancel
+		node.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
+	c.emitUpdate(run.id)
+	return "已切换 " + name + " 的模型为 " + modelDisplayLabel(model)
+}
+
+// persistCrewAgentModel writes a running node's model back to its Crew definition.
+func (c *CrewService) persistCrewAgentModel(run *crewRun, node *crewNode, isLead bool, model string) {
+	if run == nil || node == nil || strings.TrimSpace(run.crewID) == "" {
+		return
+	}
+	def, err := c.GetCrew(run.crewID)
+	if err != nil {
+		return
+	}
+	if isLead {
+		def.Lead.Model = model
+	} else {
+		suffix := strings.TrimPrefix(node.id, run.id+"-")
+		idx := findCrewMember(def, suffix)
+		if idx < 0 {
+			idx = findCrewMember(def, node.name)
+		}
+		if idx < 0 {
+			return
+		}
+		def.Members[idx].Model = model
+	}
+	_, _ = c.SaveCrew(def)
+}
+
+// retryCrewNode reruns a failed/stopped node using the last saved Spec.
+func (c *CrewService) retryCrewNode(run *crewRun, node *crewNode, spec Spec) {
+	text, err := c.runCrewAgent(context.Background(), run, node, spec)
+	node.mu.Lock()
+	if err == nil {
+		node.report = strings.TrimSpace(text)
+		node.state.Status = "done"
+		node.state.Activity = "重试完成"
+		node.state.Error = ""
+		node.state.Ended = c.now().UnixMilli()
+	}
+	node.mu.Unlock()
+	c.emitUpdate(run.id)
+}
+
+// steerDemoAgent performs an action on the demo tree, recursively finding the target node and changing its display state.
+func steerDemoAgent(node *CrewAgent, agentID, action, message string, now int64) (string, bool) {
+	if node.ID == agentID {
+		switch action {
+		case "message":
+			msg := strings.TrimSpace(message)
+			if msg == "" {
+				return "消息不能为空", true
+			}
+			node.Activity = "收到消息"
+			return "已发送消息给 " + node.Name, true
+		case "model":
+			model := strings.TrimSpace(message)
+			if model == "" {
+				return "模型不能为空", true
+			}
+			node.Model = model
+			node.ModelLabel = modelDisplayLabel(model)
+			return "已切换 " + node.Name + " 的模型为 " + model, true
+		case "pause":
+			if node.Status != "active" {
+				return node.Name + " 当前不是运行状态，无法暂停", true
+			}
+			node.Status = "paused"
+			node.Activity = "已暂停"
+			return "已暂停 " + node.Name, true
+		case "resume":
+			if node.Status != "paused" {
+				return node.Name + " 当前不是暂停状态", true
+			}
+			node.Status = "active"
+			node.Activity = "继续执行"
+			return "已继续 " + node.Name, true
+		case "stop":
+			node.Status = "stopped"
+			node.Activity = "已停止"
+			node.Approval = nil
+			return "已停止 " + node.Name, true
+		case "approve", "approve_always":
+			if node.Status != "waiting" {
+				return node.Name + " 没有待批准的操作", true
+			}
+			node.Status = "active"
+			if action == "approve_always" {
+				node.Activity = "已始终允许，继续执行"
+			} else {
+				node.Activity = "已批准，继续执行"
+			}
+			node.Approval = nil
+			if action == "approve_always" {
+				return "已始终允许 " + node.Name, true
+			}
+			return "已批准 " + node.Name, true
+		case "decline":
+			if node.Status != "waiting" {
+				return node.Name + " 没有待批准的操作", true
+			}
+			node.Status = "stopped"
+			node.Activity = "已拒绝"
+			node.Approval = nil
+			return "已拒绝 " + node.Name, true
+		case "retry":
+			if node.Status != "failed" && node.Status != "stopped" {
+				return node.Name + " 当前无需重试", true
+			}
+			node.Status = "active"
+			node.Activity = "重试中"
+			node.Error = ""
+			node.Approval = nil
+			node.Started = now
+			node.Ended = 0
+			return "已重试 " + node.Name, true
+		default:
+			return "未知操作：" + action, true
+		}
+	}
+	for i := range node.Children {
+		if msg, ok := steerDemoAgent(&node.Children[i], agentID, action, message, now); ok {
+			return msg, ok
+		}
+	}
+	return "", false
+}
+
+// RunHandoffs returns the handoff records already emitted in a run, used when switching back to the run tree
+// to restore the right panel's handoff content.
+func (c *CrewService) RunHandoffs(runID string) []CrewHandoff {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return nil
+	}
+	c.mu.RLock()
+	run := c.runs[runID]
+	c.mu.RUnlock()
+	if run == nil {
+		if arc := c.lookupArchivedRun(runID); arc != nil {
+			return append([]CrewHandoff(nil), arc.Handoffs...)
+		}
+		return nil
+	}
+	run.mu.RLock()
+	defer run.mu.RUnlock()
+	if len(run.handoffs) == 0 {
+		return nil
+	}
+	return append([]CrewHandoff(nil), run.handoffs...)
+}
+
+// emitCrewHandoff notifies the frontend of a dispatch/report between lead and a member,
+// so the frontend can play the pulse animation on the connecting line (Ambient Flow); it is
+// also recorded in the run log so the full handoff timeline can be restored after switching away and back.
+func (c *CrewService) emitCrewHandoff(run *crewRun, from, to, label string) {
+	if run == nil || from == "" || to == "" {
+		return
+	}
+	now := c.now().UnixMilli()
+	run.mu.Lock()
+	run.handoffSeq++
+	id := fmt.Sprintf("%s-h%d", run.id, run.handoffSeq)
+	item := CrewHandoff{ID: id, From: from, To: to, Label: label, Time: now}
+	run.handoffs = append(run.handoffs, item)
+	run.mu.Unlock()
+	c.appendRunEvent(run, CrewEvent{Kind: "handoff", From: from, To: to, Label: label, Time: now})
+	emitChatEvent("anser:crew:handoff", struct {
+		Project string `json:"project"`
+		ID      string `json:"id"`
+		From    string `json:"from"`
+		To      string `json:"to"`
+		Label   string `json:"label,omitempty"`
+		Time    int64  `json:"time,omitempty"`
+	}{
+		Project: run.id,
+		ID:      id,
+		From:    from,
+		To:      to,
+		Label:   label,
+		Time:    now,
+	})
+}
+
+// takeNodeMessages takes and clears a node's pending user supplement messages.
+func takeNodeMessages(n *crewNode) string {
+	if n == nil {
+		return ""
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.pendingMessages) == 0 {
+		return ""
+	}
+	out := strings.Join(n.pendingMessages, "\n")
+	n.pendingMessages = nil
+	return out
+}
+
+// waitWhilePaused waits while the node is paused; returns false when ctx is cancelled or the node is stopped.
+func (c *CrewService) waitWhilePaused(ctx context.Context, n *crewNode) bool {
+	if n == nil {
+		return ctx.Err() == nil
+	}
+	for {
+		if ctx.Err() != nil {
+			return false
+		}
+		n.mu.Lock()
+		stopped := n.stopped
+		paused := n.paused
+		n.mu.Unlock()
+		if stopped {
+			return false
+		}
+		if !paused {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func nodeStoppedOrPaused(n *crewNode) (paused bool, stopped bool) {
+	if n == nil {
+		return false, false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.paused, n.stopped
+}

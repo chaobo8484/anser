@@ -1,16 +1,15 @@
 /**
- * 头像：一个带身份感的圆形标记。
+ * Avatar: a circular mark with identity.
  *
- * 这个文件在引入 assistant-ui elements 时被 shadcn 的通用 Avatar
- * 覆盖过 —— 那个版本只有 image/fallback 两个部件，没有本项目需要的
- * 「按 id 生成图案」能力。这里按 agent-crew 的实际用法重建。
+ * Rebuilt for agent-crew's actual usage: a generic image/fallback avatar has no
+ * ability to generate a pattern from an id.
  *
- * 设计要点：
- *   - 不加载远程图片。crew 的 agent 没有真实头像，而拉外链会泄露
- *     使用情况、也会让卡片在离线时变成一片空白。
- *   - 图案由 seed 决定，所以同一个 agent 每次渲染都是同一个样子 ——
- *     这是识别性的来源，不是装饰。
- *   - working 时外圈有一道缓慢旋转的弧，表示「它在跑」。
+ * Design points:
+ *   - No remote images are loaded. Crew agents have no real avatars, and
+ *     fetching external URLs would leak usage and leave cards blank offline.
+ *   - The pattern is determined by a seed, so the same agent always renders
+ *     the same way — this is the source of recognizability, not decoration.
+ *   - While working, a slowly rotating arc on the outer ring means "it is running".
  */
 
 import { useMemo } from "react";
@@ -18,24 +17,24 @@ import { useMemo } from "react";
 export type AvatarKind = "agent" | "user" | "model";
 
 export interface AvatarProps {
-  /** 决定了图案的生成方式。 */
+  /** Determines how the pattern is generated. */
   kind?: AvatarKind;
-  /** 决定图案的字符串。同一个 seed 永远得到同一个图案。 */
+  /** String that determines the pattern. The same seed always yields the same pattern. */
   seed?: string;
-  /** 用于取首字母，以及无障碍标签。 */
+  /** Used for the initial letter and the accessible label. */
   name?: string;
-  /** 显式指定主色。不给就按 seed 派生。 */
+  /** Explicit primary color. When omitted, it is derived from the seed. */
   color?: string;
-  /** 运行中：外圈显示旋转弧。 */
+  /** Running: shows a rotating arc on the outer ring. */
   working?: boolean;
-  /** 直径（px）。 */
+  /** Diameter (px). */
   size?: number;
   className?: string;
   "aria-hidden"?: boolean;
   "aria-label"?: string;
 }
 
-/** 从字符串算一个稳定的 32 位哈希。 */
+/** Compute a stable 32-bit hash from a string. */
 function hash(s: string): number {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) {
@@ -45,22 +44,22 @@ function hash(s: string): number {
   return h >>> 0;
 }
 
-/** 由哈希取色相。限制在饱和度较高的区间，避免灰扑扑的头像。 */
+/** Derive the hue from the hash. Kept in a high-saturation range to avoid dull avatars. */
 function hueOf(seed: string): number {
   return hash(seed) % 360;
 }
 
 /**
- * 生成图案的若干圆点。
+ * Generate the dots of the pattern.
  *
- * 用圆点而不是像素块：在 32px 的尺寸下，圆点比方块更不容易糊成一团，
- * 而且和卡片的圆角语言一致。
+ * Dots instead of pixel blocks: at 32px, dots blur together less than squares,
+ * and they match the card's rounded-corner language.
  */
 function dotsOf(seed: string, count: number): { x: number; y: number; r: number }[] {
   const h = hash(seed);
   const out: { x: number; y: number; r: number }[] = [];
   for (let i = 0; i < count; i++) {
-    // 每一维都从哈希的不同位置取，避免出现规律性图案。
+    // Each dimension reads a different part of the hash to avoid regular patterns.
     const a = (h >> (i * 3)) & 0xff;
     const b = (h >> (i * 5 + 1)) & 0xff;
     const c = (h >> (i * 7 + 2)) & 0xff;
@@ -99,7 +98,7 @@ export function Avatar({
         height: size,
         background: soft,
         color: fill,
-        // 字号跟着直径走，否则小尺寸下首字母会顶满整个圆。
+        // Font size scales with diameter; otherwise the initial fills the whole circle at small sizes.
         fontSize: Math.round(size * 0.42),
       }}
       {...rest}
@@ -116,7 +115,7 @@ export function Avatar({
         ))}
       </svg>
 
-      {/* 首字母叠在图案上。图案已经足够淡，所以文字仍然清楚。 */}
+      {/* The initial sits over the pattern. The pattern is faint enough that the text stays clear. */}
       <span className="ui-avatar__initial">{initial}</span>
 
       {working ? (
@@ -144,16 +143,17 @@ export function Avatar({
 }
 
 /* ------------------------------------------------------------------ */
-/* 附件缩略图用的最小 Avatar 部件                                      */
+/* Minimal Avatar pieces for attachment thumbnails           */
 /* ------------------------------------------------------------------ */
 
-/* assistant-ui 的附件组件按 shadcn 的 Avatar 三件套写（Root/Image/
-   Fallback）。本项目不用 radix，所以这里用纯 React 实现同样的语义：
-   Image 加载失败时由 Fallback 顶上。
+/* Attachment components expect the Root/Image/Fallback trio. This project
+   does not use radix, so these are implemented in pure React with the same
+   semantics: Fallback takes over when Image fails to load.
 
-   这和上面的 <Avatar> 不是一回事：那个是「按 seed 生成图案」的身份
-   标记，这个是「有图显示图、没图显示字」的通用缩略图。两者共用一个
-   文件只是因为都叫 avatar。 */
+   This is different from <Avatar> above: that is an identity mark whose
+   pattern is generated from a seed; this is a generic thumbnail that shows
+   the image when available and text otherwise. They share a file only
+   because both are called avatar. */
 
 export function AvatarImage({
   src,

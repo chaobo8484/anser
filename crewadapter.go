@@ -12,130 +12,245 @@ import (
 	"strings"
 )
 
-// 适配器层：把「跑一个 agent 完成一件任务」这件事从执行器里分离出来。
+// Adapter layer: decouples "run an agent to complete a task" from the executor.
 //
-// 为什么要有这一层：crew 的价值在于编排多家 agent，而不是绑死一家。
-// 上层（执行器、图、验证闸门）只认 Spec / Event 这两个结构，
-// 换一家 agent 只需要实现一个新的 Adapter。
+// Why this layer exists: crew's value is orchestrating multiple agent vendors
+// rather than being tied to one. Upper layers (executor, graph, verification
+// gates) only know the Spec / Event structs; swapping agent vendors only
+// requires implementing a new Adapter.
 //
-// 事件用 channel 而不是回调：执行器要能在 select 里同时等
-// agent 事件、取消信号和超时，回调做不到这件事。
+// Events use a channel rather than callbacks: the executor must wait on agent
+// events, cancellation signals, and timeouts simultaneously in a select, which
+// callbacks cannot do.
 
-// Spec 是一次 agent 调用的完整输入。
+// Spec is the complete input for one agent call.
 //
-// 这里刻意不包含「对话历史」。crew 的交接靠产物文件，不靠 transcript ——
-// 把上游的完整上下文塞给下游是 subagent 的做法，也是它贵的原因。
+// It deliberately contains no "conversation history". Crew hands off through
+// artifact files, not transcripts — passing the upstream's full context to
+// downstream is what subagents do, and why they are expensive.
 type Spec struct {
-	// Prompt 是这次要 agent 做的事，已经是拼装好的完整指令。
+	// Prompt is what the agent should do this time, already fully assembled.
 	Prompt string
-	// Workdir 是这个 agent 的工作目录。每个节点一个独立 worktree，
-	// 所以这里不是项目根目录。
+	// Agent is the coding agent id (opencode / claudecode / codex).
+	// ACPAdapter uses it to choose which agent to start; one-shot CLI adapters
+	// ignore it.
+	Agent string
+	// Workdir is this agent's working directory. Each node has its own
+	// worktree, so this is not the project root.
 	Workdir string
-	// Model 形如 "provider/model#variant"，空则用 agent 自己的默认值。
+	// Model has the form "provider/model#variant"; empty uses the agent's own default.
 	Model string
-	// Title 给会话起个名字，方便在 opencode 的会话列表里认出来。
+	// Title names the session so it is recognizable in opencode's session list.
 	Title string
+	// Permission is the callback handling ACP permission requests. When nil,
+	// the legacy auto-approve policy is used; Crew runs wire it to the node's
+	// approval-wait flow.
+	Permission func(ctx context.Context, req acpPermissionRequest) (string, error)
+	// Subagents allows the runtime to cancel native ACP subagents; nil ignores it.
+	Subagents *SubagentController
+	// MCPServers is the MCP server list passed to ACP session/new; Crew runs
+	// inject the local anser-crew HTTP MCP (ask_agent tool) for direct
+	// member-to-member questions.
+	MCPServers []any
 }
 
-// EventKind 是事件类型。
+// EventKind is the event type.
 type EventKind string
 
 const (
-	// EventText 是一段新增的助手文本。
+	// EventText is a new chunk of assistant text.
 	EventText EventKind = "text"
-	// EventTool 是一次工具调用（开始或结束，看 Tool.Done）。
+	// EventThinking is a new chunk of reasoning text (the model's "thinking").
+	//
+	// Kept separate from EventText rather than appended to the body: reasoning
+	// is not part of the answer, and mixing it in would make the user read a
+	// stream of "I need to check the file first" mutterings. But it cannot be
+	// dropped either — in the chat page the model may think for a dozen seconds
+	// before emitting its first character, and if the UI does nothing during
+	// that time the user thinks it has frozen.
+	EventThinking EventKind = "thinking"
+	// EventTool is a tool call (start or end, see Tool.Done).
 	EventTool EventKind = "tool"
-	// EventStep 是模型的一次「思考-调用-输出」回合结束，带 token 与花费。
+	// EventSubagent is an announcement or activity update for a native ACP child session (subagent).
+	EventSubagent EventKind = "subagent"
+	// EventStep marks the end of one model "think-call-output" turn, with token usage and cost.
 	EventStep EventKind = "step"
-	// EventDone 是整轮结束。
+	// EventDone ends the whole turn.
 	EventDone EventKind = "done"
-	// EventError 是失败。
+	// EventError is a failure.
 	EventError EventKind = "error"
 )
 
-// Event 是适配器向上抛的一个事实。
+// Event is one fact emitted upward by an adapter.
 type Event struct {
 	Kind EventKind
 	Text string
 	Tool *ToolCall
-	// Usage 只有 EventStep 才有。
+	// Subagent is only present on EventSubagent.
+	Subagent *SubagentUpdate
+	// Usage is only present on EventStep.
 	Usage *Usage
-	// Err 只有 EventError 才有。
+	// Err is only present on EventError.
 	Err error
 }
 
-// ToolCall 是一次工具调用。
+// ToolCall is a single tool invocation.
 type ToolCall struct {
-	// Name 是工具名（write / shell / read ...），用于在卡片上选图标。
+	// ID is the ACP toolCallId.
+	//
+	// Required: the same call first arrives as tool_call (pending), then
+	// tool_call_update (completed), matched by this id. Without it, "start"
+	// and "end" cannot be joined, and the UI shows two half-finished calls.
+	ID string
+	// Name is the tool name (write / shell / read ...), used to pick an icon on the card.
 	Name string
-	// Title 是给人看的一行描述。
+	// Title is a one-line human-readable description.
 	Title string
-	// Detail 是工具的关键参数，比如文件路径或命令。
+	// Detail is the tool's key parameter, such as a file path or command.
 	Detail string
-	// Done 表示这次调用已经结束。
+	// The fields below are parsed from ACP rawInput so Crew activity lines can
+	// state concrete actions (which file was read, what term was searched,
+	// which command ran, which MCP/plugin capability was invoked) instead of
+	// only a vague verb.
+	Path    string
+	Pattern string
+	Command string
+	URL     string
+	Offset  int
+	Limit   int
+	// Actions are the concrete capability names actually invoked by the tool
+	// (e.g. github.search_issues), from code mode code or toolCalls in the
+	// completion result.
+	Actions []string
+	// Done indicates this call has finished.
 	Done bool
-	// OK 表示调用成功（Done 为 true 时有效）。
+	// OK indicates the call succeeded (valid when Done is true).
 	OK bool
+	// LinesAdded / LinesRemoved are how many lines of code this tool call added/removed.
+	LinesAdded   int
+	LinesRemoved int
+	// Diff is the line-level diff produced by this tool, shown in the chat page's CodeDiff card.
+	Diff *ToolDiff
+	// Output is captured terminal output text for shell-like calls.
+	Output string
+	// ContextText is the content this tool call brought into context (input
+	// args or returned result), used only for real-time context growth
+	// estimation during a run, not shown on cards.
+	ContextText string
+	// Plugins are the MCP server / plugin names used by this tool call (names
+	// only), used to show MCP/plugin icons in the card footer; scripts or
+	// parameters are never passed to the UI.
+	Plugins []string
+	// IsSubagent means this tool call itself spawns a subagent (when there is
+	// no native child session, e.g. OpenCode's task tool). SubagentName /
+	// SubagentTask are the parsed subagent type and task description.
+	IsSubagent   bool
+	SubagentName string
+	SubagentTask string
 }
 
-// Usage 是一次模型回合的用量。
+// SubagentUpdate is a state snapshot of a native ACP child session (subagent_update).
+// Fields come from subagent_update announcements and the child session's tool-call activity.
+type SubagentUpdate struct {
+	ID          string
+	Title       string
+	Description string
+	State       string // running | requires_action | idle | unknown
+	StopReason  string
+	Error       string
+	Activity    string
+}
+
+// Usage is the usage of one model turn.
 //
-// CacheRead 单独记：命中前缀缓存的部分只按极低的费率计费，
-// 把它和普通 input 混在一起就看不出「省钱」到底省在哪里。
+// CacheRead is tracked separately: prefix-cache hits are billed at a much
+// lower rate, and mixing them into regular input hides where the savings
+// actually come from.
 type Usage struct {
-	Input     int     `json:"input"`
-	Output    int     `json:"output"`
-	Reasoning int     `json:"reasoning"`
-	CacheRead int     `json:"cacheRead"`
-	Cost      float64 `json:"cost"`
+	Input     int `json:"input"`
+	Output    int `json:"output"`
+	Reasoning int `json:"reasoning"`
+	CacheRead int `json:"cacheRead"`
+	// Total is the total token count for this model turn, used for run budget
+	// accounting. 0 means unknown; callers estimate as Input + Output + Reasoning.
+	Total int     `json:"total,omitempty"`
+	Cost  float64 `json:"cost"`
+	// ContextLimit is the current model's context window size reported by the
+	// agent (ACP usage_update.size). 0 means this event did not include it;
+	// keep the runner's default.
+	ContextLimit int `json:"contextLimit,omitempty"`
+	// ContextUsed is the token count currently occupying the context window,
+	// from usage_update.used; it is "window occupancy right now", not the
+	// cumulative usage of the whole turn.
+	ContextUsed int `json:"contextUsed,omitempty"`
+	// HasContext means this Usage carries current window occupancy (usage_update).
+	// The usage returned when session/prompt ends is cumulative for the whole
+	// turn (multi-step tool calls sum all steps) and must not be used as
+	// context occupancy, or long tasks would push the context bar straight to 100%.
+	HasContext bool `json:"-"`
+	// Model is the actual model id that produced this usage (the model the ACP
+	// session actually uses). Propagated internally only, to fix the model
+	// label and context window after falling back to the default model.
+	Model string `json:"-"`
 }
 
-// Adapter 是一个 agent 后端。
+// Adapter is an agent backend.
 type Adapter interface {
-	// Name 是显示名，也用于在 UI 上选图标。
+	// Name is the display name, also used to pick an icon in the UI.
 	Name() string
-	// Run 阻塞执行直到完成、失败或被取消。
-	// 事件通过 events 抛出；调用方负责关闭它。
+	// Run blocks until completion, failure, or cancellation.
+	// Events are emitted via events; the caller is responsible for closing it.
 	Run(ctx context.Context, spec Spec, events chan<- Event) error
 }
 
 /* ------------------------------------------------------------------ */
-/* OpenCode 适配器                                                     */
+/* OpenCode adapter                                                   */
 /* ------------------------------------------------------------------ */
 
-// OpenCodeAdapter 通过 `opencode run --format json` 驱动 opencode。
+// OpenCodeAdapter drives opencode via `opencode run --format json`.
 //
-// 选它做第一个适配器，是因为它的 headless 输出是逐行 JSON，
-// 每种事件自带 type，而且 step_finish 里直接带 cost 和 tokens.cache ——
-// 这两样正是 crew 的成本核算需要的。
+// It was chosen as the first adapter because its headless output is
+// line-delimited JSON, each event carries a type, and step_finish directly
+// includes cost and tokens.cache — exactly what crew cost accounting needs.
 type OpenCodeAdapter struct {
-	// Bin 是可执行文件路径，默认 "opencode"。
+	// Bin is the executable path, defaulting to "opencode".
 	Bin string
 }
 
 func (a *OpenCodeAdapter) Name() string { return "opencode" }
 
-// opencodeEvent 是 `opencode run --format json` 的一行输出。
+// opencodeEvent is one output line from `opencode run --format json`.
 //
-// 只解出需要的字段：完整结构里还有 messageID、part.id 等，
-// 那些对 crew 的界面没有意义。
+// Only the fields we need are decoded: the full structure also has messageID,
+// part.id, etc., which are irrelevant to the crew UI.
 type opencodeEvent struct {
 	Type      string `json:"type"`
 	Timestamp int64  `json:"timestamp"`
 	SessionID string `json:"sessionID"`
-	Part      struct {
+	// Error only has a value when type == "error".
+	//
+	// This field was previously missing, with the consequence that all
+	// provider-level failures were silently dropped: the process exit code was
+	// 1 but stderr was empty (the error was in stdout JSON), so callers could
+	// only report "exit status 1", leaving users with no idea whether quota
+	// ran out, the model did not exist, or the network dropped.
+	Error struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	} `json:"error"`
+	Part struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 		Tool string `json:"tool"`
-		// State 只在 tool_use 里有意义。
+		// State is only meaningful for tool_use.
 		State struct {
 			Status string          `json:"status"`
 			Input  json.RawMessage `json:"input"`
 			Output string          `json:"output"`
 			Title  string          `json:"title"`
 		} `json:"state"`
-		// 只有 step-finish 才有。
-		Reason string `json:"reason"`
+		// Only present on step-finish.
+		Reason string  `json:"reason"`
 		Cost   float64 `json:"cost"`
 		Tokens struct {
 			Input     int `json:"input"`
@@ -149,21 +264,21 @@ type opencodeEvent struct {
 	} `json:"part"`
 }
 
-// resolveOpenCodeBinary 找到真正的 opencode 可执行文件。
+// resolveOpenCodeBinary locates the real opencode executable.
 //
-// 为什么不能直接 exec "opencode"：在 Windows 上那是 npm 装的
-// opencode.ps1 / opencode.cmd 包装器。包装器会再起一个 shell 去跑
-// node_modules 里的 exe，而 Go 设的 cmd.Dir 在那个 shell 里丢失了 ——
-// 实测 agent 把文件写到了调用方的目录，而不是传入的 worktree。
-// 直接定位 exe 就绕开了这层包装。
+// Why not exec "opencode" directly: on Windows that is the npm-installed
+// opencode.ps1 / opencode.cmd wrapper. The wrapper spawns another shell to
+// run the exe under node_modules, and Go's cmd.Dir is lost in that shell —
+// observed in practice: the agent wrote files to the caller's directory
+// instead of the passed worktree. Locating the exe directly bypasses this wrapper.
 func resolveOpenCodeBinary() string {
 	if p, err := exec.LookPath("opencode"); err == nil {
-		// LookPath 在 Windows 上可能返回 .cmd/.ps1，也可能返回 exe。
-		// 只接受 exe：其余都是包装器。
+		// LookPath on Windows may return .cmd/.ps1 or an exe.
+		// Accept only exe: the rest are wrappers.
 		if strings.HasSuffix(strings.ToLower(p), ".exe") {
 			return p
 		}
-		// 包装器旁边通常就是真正的 exe。
+		// The real exe is usually right next to the wrapper.
 		dir := filepath.Dir(p)
 		candidates := []string{
 			filepath.Join(dir, "node_modules", "@opencode", "cli", "bin", "opencode.exe"),
@@ -185,9 +300,10 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, spec Spec, events chan<- Even
 	}
 
 	args := []string{"run", "--format", "json", "--auto"}
-	// --standalone 让 CLI 自带私有服务端，而不是连到后台常驻的那个。
-	// 常驻服务端有自己的工作目录，不加这个标志时 agent 会写到那里去，
-	// 而不是我们传入的 worktree。
+	// --standalone makes the CLI start its own private server instead of
+	// connecting to the persistent background one. The persistent server has
+	// its own working directory; without this flag the agent writes there
+	// instead of the worktree we passed.
 	args = append(args, "--standalone")
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
@@ -195,30 +311,36 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, spec Spec, events chan<- Even
 	if spec.Title != "" {
 		args = append(args, "--title", spec.Title)
 	}
-	// 归档：脚本化的运行不该出现在用户的会话列表里，
-	// 否则跑几次 crew 就把列表刷满了。
+	// Archive: scripted runs should not appear in the user's session list,
+	// otherwise a few crew runs would flood the list.
 	args = append(args, "--archived")
 	args = append(args, spec.Prompt)
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = spec.Workdir
-	// PWD 必须跟着一起设，否则 opencode 会写到调用方的目录去。
+	// Do not pop up a console window. Anser is a GUI app, and Windows
+	// allocates a new visible console when launching console programs like
+	// opencode.exe.
+	hideWindow(cmd)
+	// PWD must be set as well, otherwise opencode writes to the caller's
+	// directory.
 	//
-	// 原因：opencode 判定「工作目录」用的是环境变量 PWD，不是进程的
-	// 真实 CWD。在 PowerShell 里 Set-Location 会同步更新 $env:PWD，
-	// 所以手动跑总是对的；而 exec.Command 的 Dir 只改 CWD、不动 PWD，
-	// 于是 agent 把文件写到了 Anser 自己的启动目录（实测：项目根）。
+	// Reason: opencode determines the "working directory" from the PWD
+	// environment variable, not the process's real CWD. In PowerShell,
+	// Set-Location updates $env:PWD synchronously, so manual runs always work;
+	// exec.Command's Dir only changes CWD and leaves PWD alone, so the agent
+	// wrote files to Anser's own startup directory (observed: the project root).
 	//
-	// 这个坑很难从现象上看出来 —— 工具调用成功、输出正常，
-	// 只有文件出现在了错误的地方。所以这里两个都设。
+	// This pitfall is hard to see from symptoms — tool calls succeed, output
+	// looks normal, only the files appear in the wrong place. So set both here.
 	cmd.Env = append(os.Environ(), "PWD="+spec.Workdir, "OLDPWD="+spec.Workdir)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("opencode: stdout: %w", err)
 	}
-	// stderr 单独收着：失败时的真正原因几乎总在这里，
-	// 而 stdout 只有半截 JSON 事件流。
+	// Collect stderr separately: the real cause of failures is almost always
+	// here, while stdout only has a partial JSON event stream.
 	var stderrBuf strings.Builder
 	cmd.Stderr = &stderrBuf
 
@@ -226,11 +348,11 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, spec Spec, events chan<- Even
 		return fmt.Errorf("opencode: start: %w", err)
 	}
 
-	// 逐行读。opencode 的 --format json 是 NDJSON：
-	// 一行一个完整对象，不需要流式解析器。
+	// Read line by line. opencode's --format json is NDJSON:
+	// one complete object per line, no streaming parser needed.
 	scanner := bufio.NewScanner(stdout)
-	// 工具输出可能很长（一次 shell 的完整 stdout），
-	// 默认的 64KB 上限会截断，给到 8MB。
+	// Tool output can be long (full stdout of a shell command); the default
+	// 64KB limit would truncate it, so allow 8MB.
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 
 	for scanner.Scan() {
@@ -240,8 +362,8 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, spec Spec, events chan<- Even
 		}
 		var ev opencodeEvent
 		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			// 一行坏了不该中断整轮：opencode 偶尔会往 stdout
-			// 混进非 JSON 的提示行。跳过即可。
+			// One bad line should not abort the whole turn: opencode
+			// occasionally mixes non-JSON notice lines into stdout. Just skip it.
 			continue
 		}
 		for _, out := range translateOpenCode(&ev) {
@@ -254,7 +376,7 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, spec Spec, events chan<- Even
 		}
 	}
 
-	// Wait 必须在读完之后调用，否则管道可能死锁。
+	// Wait must be called after reading finishes, otherwise the pipe may deadlock.
 	waitErr := cmd.Wait()
 	if waitErr != nil {
 		msg := strings.TrimSpace(stderrBuf.String())
@@ -269,7 +391,7 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, spec Spec, events chan<- Even
 	return nil
 }
 
-// translateOpenCode 把一条 opencode 事件翻译成 0..n 个 crew 事件。
+// translateOpenCode translates one opencode event into 0..n crew events.
 func translateOpenCode(ev *opencodeEvent) []Event {
 	switch ev.Type {
 	case "text":
@@ -278,15 +400,39 @@ func translateOpenCode(ev *opencodeEvent) []Event {
 		}
 		return []Event{{Kind: EventText, Text: ev.Part.Text}}
 
+	case "error":
+		// Provider-level failure: quota exhausted, model not found, network dropped.
+		//
+		// Must be translated. Such errors appear only in stdout JSON while
+		// stderr is empty — if skipped, upper layers can only report
+		// "exit status 1", which is useless to the user.
+		msg := ev.Error.Message
+		if msg == "" {
+			msg = ev.Error.Type
+		}
+		if msg == "" {
+			msg = "agent 报了一个未说明的错误"
+		}
+		return []Event{{Kind: EventError, Err: fmt.Errorf("%s", msg)}}
+
 	case "tool_use":
+		sub := detectSubagentTool(ev.Part.Tool, firstNonEmpty(ev.Part.State.Title, ev.Part.Tool), ev.Part.State.Input)
 		tc := &ToolCall{
 			Name: ev.Part.Tool,
-			// Title 是 opencode 自己给的短描述；没有就退回工具名。
+			// Title is opencode's own short description; fall back to the tool name if absent.
 			Title:  firstNonEmpty(ev.Part.State.Title, ev.Part.Tool),
 			Detail: toolDetail(ev.Part.Tool, ev.Part.State.Input),
-			// status 为 "completed" 表示这次调用已经结束。
+			// status "completed" means this call has finished.
 			Done: ev.Part.State.Status == "completed",
 			OK:   ev.Part.State.Status == "completed",
+		}
+		if toolOutputEligible(tc.Name) {
+			tc.Output = normalizeToolOutput(ev.Part.State.Output)
+		}
+		if sub.IsSubagent {
+			tc.IsSubagent = true
+			tc.SubagentName = sub.Name
+			tc.SubagentTask = sub.Task
 		}
 		return []Event{{Kind: EventTool, Tool: tc}}
 
@@ -298,6 +444,7 @@ func translateOpenCode(ev *opencodeEvent) []Event {
 				Output:    ev.Part.Tokens.Output,
 				Reasoning: ev.Part.Tokens.Reasoning,
 				CacheRead: ev.Part.Tokens.Cache.Read,
+				Total:     ev.Part.Tokens.Input + ev.Part.Tokens.Output + ev.Part.Tokens.Reasoning,
 				Cost:      ev.Part.Cost,
 			},
 		}}
@@ -305,10 +452,11 @@ func translateOpenCode(ev *opencodeEvent) []Event {
 	return nil
 }
 
-// toolDetail 从工具参数里抽出最有信息量的一项。
+// toolDetail extracts the most informative item from the tool parameters.
 //
-// 卡片上只放得下一行，所以按工具类型挑一个字段：
-// 文件工具给路径，shell 给命令。选错字段的话卡片上会是一串 JSON。
+// The card only has room for one line, so pick one field by tool type:
+// file tools give a path, shell gives a command. Picking the wrong field
+// would show a blob of JSON on the card.
 func toolDetail(tool string, raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
@@ -335,7 +483,7 @@ func toolDetail(tool string, raw json.RawMessage) string {
 	case "webfetch", "fetch":
 		return pick("url")
 	}
-	// 未知工具：按常见字段名兜底，总比显示空好。
+	// Unknown tool: fall back to common field names; better than showing nothing.
 	return pick("path", "command", "pattern", "query", "url", "name")
 }
 
@@ -348,5 +496,5 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// 保证接口被实现，编译期就能发现签名漂移。
+// Ensure the interface is implemented; catches signature drift at compile time.
 var _ Adapter = (*OpenCodeAdapter)(nil)

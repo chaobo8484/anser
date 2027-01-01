@@ -1,8 +1,6 @@
 /* AgentFlameGraph — a multi-agent run's call stack as a flame graph.
  *
- * Written from the published API and measured geometry rather than from the Pro
- * source: the blocks, the axis, the packing, the mark and the card are rebuilt
- * here. A run is a tree of timed spans — agents containing LLM calls and tool
+ * A run is a tree of timed spans — agents containing LLM calls and tool
  * calls — and every block is as wide as it took.
  *
  * Three ways to size a block, because they answer different questions:
@@ -167,13 +165,13 @@ const COPY: Record<CrewLocale, FlameCopy> = {
 /* Geometry                                                           */
 /* ------------------------------------------------------------------ */
 
-/* Measured from the reference: 20px block on a 22px row, 4px radius, 1px of
+/* Geometry: 20px block on a 22px row, 4px radius, 1px of
    air above each block so neighbouring rows never touch. */
 const ROW_H = 22;
 const BLOCK_TOP = 1;
 /* packed layouts keep 1px between siblings so two blocks never read as one */
 const PACK_GAP = 1;
-/* fixed height: 10 rows, deeper trees scroll inside (the published spec) */
+/* fixed height: 10 rows, deeper trees scroll inside */
 const ROWS = 10;
 /* below 40px there is no room for a name; from 150px the value pill fits */
 const LABEL_MIN = 40;
@@ -457,7 +455,7 @@ const GLOBE_GLYPH = (
   </svg>
 );
 
-/** A tool's glyph by name. The reference shows each vendor's logo; a keyword
+/** A tool's glyph by name. A keyword
  *  map keeps this component dependency-free while still telling `shell.run`
  *  apart from `github.get_file` at 12px. */
 function toolGlyph(name: string): ReactNode {
@@ -724,9 +722,9 @@ export function AgentFlameGraph({
   const chartW = Math.max(0, width - 24); /* 12px padding each side */
 
   /* Which spans belong to the zoomed block, and at which ROW they sit.
-     Descendants only — an ancestor of the zoom target is shown as context
-     (dimmed) in the reference, and that is what makes "zoom into Coder" still
-     read as part of the whole run. Rows are renumbered from the top of the
+     Descendants only — an ancestor of the zoom target is shown as dimmed
+     context, which makes "zoom into Coder" still read as part of the whole
+     run. Rows are renumbered from the top of the
      view: the zoomed block is row 0, so zooming does not leave a hole where
      its ancestors used to be. */
   const visible = useMemo(() => {

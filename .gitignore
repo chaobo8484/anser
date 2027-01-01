@@ -1,30 +1,38 @@
-# 构建产物
+# Build outputs
 .task
+.vite
 .wails
 bin
 frontend/dist
 frontend/node_modules
+*.exe
+*.test
+*.syso
 
-# crew 的运行产物。
+# macOS / Linux desktop artifacts
+.DS_Store
+*.dSYM/
+
+# Crew run outputs.
 #
-# 每次运行会在工作目录下建 .anser/runs/<run-id>/，里面有：
-#   artifacts/  节点之间交接的产物文件
-#   ws/         每个节点的 git worktree（或退化时的目录拷贝）
-#   merge/      合并用的临时 worktree
+# Each run creates .anser/runs/<run-id>/ inside the working directory:
+#   artifacts/  files handed off between nodes
+#   ws/         per-node git worktree (or directory copy in fallback mode)
+#   merge/      temporary merge worktree
 #
-# 这些是「跑一次就变」的东西，不进版本库。注意 crew 的工作目录
-# 默认是启动目录，可以切到用户自己的项目 —— 所以这条规则是为了
-# 在 Anser 自己这个仓库里跑 crew 时不被污染，别的仓库要自己加。
+# These are runtime artifacts and stay out of version control. Crew's default working
+# directory is the launch directory and can be switched to a user project, so this rule
+# keeps the Anser repository clean; other repositories should add their own ignore entry.
 .anser/
 
-# 本机环境修复脚本的备份。
+# Backups of local environment repair scripts.
 #
-# 里面是这台机器的一次性排障记录：注册表导出、完整 PATH（含用户名
-# 和安装路径）、PowerShell 修复脚本。对别人没有价值，还会泄漏本机
-# 环境信息。
+# These contain machine-specific troubleshooting snapshots: registry exports, full PATH
+# values (with username and install paths), and PowerShell repair scripts. They have no
+# value for others and can leak local environment details.
 .cleanup-backup/
 
-# 编辑器与系统
+# Editors and OS
 .vscode/
 .idea/
 Thumbs.db

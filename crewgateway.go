@@ -4,30 +4,30 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
-// HTTP 网关：让 crew 能从终端、编辑器、脚本里被发起。
+// HTTP gateway: lets a crew be started from a terminal, editor, or script.
 //
-// 为什么需要它：界面只是一个观察者。真正用起来的时候，触发点
-// 往往是别的地方 —— 一个 CI 步骤、一个编辑器快捷键、一条 shell
-// 命令。把这些都做成按钮会把界面变成一堆入口。
+// Why it exists: the UI is only an observer. In real use, the trigger usually
+// lives elsewhere — a CI step, an editor hotkey, or a shell command. Turning all
+// of those into buttons would clutter the UI with entry points.
 //
-// 三个端点，够用即可：
+// Three endpoints are enough:
 //
-//	POST /runs          发起一次运行（给了 tasks 就直接跑，没给就让 planner 拆）
-//	GET  /runs/{id}     查状态
-//	GET  /runs/{id}/events   SSE 实时推送
+//	POST /runs          start a run (runs provided tasks directly, otherwise the planner splits the goal)
+//	GET  /runs/{id}     query status
+//	GET  /runs/{id}/events   real-time SSE stream
 //
-// 不做鉴权：它只监听 127.0.0.1。跨机器访问需要显式配置，
-// 而那时鉴权才成为真问题。
+// No authentication: it only listens on 127.0.0.1. Cross-machine access requires
+// explicit configuration, at which point authentication becomes a real concern.
 
-// Gateway 是一个本地 HTTP 服务。
+// Gateway is a local HTTP service.
 type Gateway struct {
 	svc  *CrewService
 	addr string
@@ -38,19 +38,24 @@ type Gateway struct {
 	port int
 }
 
-// NewGateway 创建网关。addr 形如 "127.0.0.1:0"，端口 0 表示随机。
+// NewGateway creates a gateway. addr looks like "127.0.0.1:0"; port 0 means a
+// random port.
 //
-// 用随机端口而不是固定端口：固定端口会和用户机器上别的服务撞，
-// 而撞了之后的报错（address already in use）对用户毫无意义。
+// Why a random port instead of a fixed one: a fixed port may collide with
+// another service on the user's machine, and the resulting error ("address
+// already in use") means nothing to the user.
 func NewGateway(svc *CrewService, addr string) *Gateway {
 	return &Gateway{svc: svc, addr: addr}
 }
 
-// Start 启动监听并返回实际地址。
+// Start starts listening and returns the actual address.
 func (g *Gateway) Start() (string, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/runs", g.handleRuns)
 	mux.HandleFunc("/runs/", g.handleRunByID)
+	mux.HandleFunc("/sources", g.handleSources)
+	mux.HandleFunc("/sources/", g.handleSourceEvents)
+	mux.HandleFunc("/crew-mcp/", g.handleCrewMCP)
 	mux.HandleFunc("/health", g.handleHealth)
 
 	ln, err := net.Listen("tcp", g.addr)
@@ -67,8 +72,9 @@ func (g *Gateway) Start() (string, error) {
 
 	g.srv = &http.Server{
 		Handler: mux,
-		// 超时要有，但 SSE 会长时间挂着 —— 所以 ReadHeader 短、
-		// Write 不设上限（由连接自己断）。
+		// Timeouts are needed, but SSE connections stay open for a long time —
+		// so ReadHeader is short and Write has no limit (the connection itself
+		// closes it).
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -79,7 +85,7 @@ func (g *Gateway) Start() (string, error) {
 	return g.URL(), nil
 }
 
-// URL 返回网关的基地址。
+// URL returns the gateway's base address.
 func (g *Gateway) URL() string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -89,7 +95,7 @@ func (g *Gateway) URL() string {
 	return fmt.Sprintf("http://127.0.0.1:%d", g.port)
 }
 
-// Stop 关闭网关。
+// Stop shuts down the gateway.
 func (g *Gateway) Stop() error {
 	if g.srv == nil {
 		return nil
@@ -99,12 +105,146 @@ func (g *Gateway) Stop() error {
 	return g.srv.Shutdown(ctx)
 }
 
-// handleHealth 供调用方确认网关活着。
+// activeGatewayURL returns the currently running gateway URL; empty when not
+// started or in test environments.
+func activeGatewayURL() string {
+	if gateway == nil {
+		return ""
+	}
+	return gateway.URL()
+}
+
+// handleHealth lets callers confirm the gateway is alive.
 func (g *Gateway) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// handleRuns 处理 POST /runs。
+// handleSources handles GET (list) / POST (create or update) for sources.
+func (g *Gateway) handleSources(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"sources": g.svc.ListCrewSources()})
+	case http.MethodPost:
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		var src CrewSource
+		if err := json.NewDecoder(r.Body).Decode(&src); err != nil {
+			writeError(w, http.StatusBadRequest, "请求体不是合法 JSON: "+err.Error())
+			return
+		}
+		saved, err := g.svc.SaveCrewSource(src)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, saved)
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "只支持 GET / POST")
+	}
+}
+
+// handleSourceEvents handles webhook delivery and event queries for
+// /sources/{id}/events.
+func (g *Gateway) handleSourceEvents(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/sources/"))
+	if rest == "" {
+		writeError(w, http.StatusNotFound, "缺少来源 id")
+		return
+	}
+	parts := strings.SplitN(rest, "/", 2)
+	sourceID := strings.TrimSpace(parts[0])
+	if sourceID == "" {
+		writeError(w, http.StatusNotFound, "缺少来源 id")
+		return
+	}
+	isEvents := len(parts) == 2 && parts[1] == "events"
+	if !isEvents {
+		writeError(w, http.StatusNotFound, "未知路径")
+		return
+	}
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, map[string]any{"events": g.svc.ListCrewSourceEvents(sourceID, 100)})
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "只支持 POST / GET")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "读取请求体失败: "+err.Error())
+		return
+	}
+	ev := CrewSourceEvent{
+		SourceID: sourceID,
+		Secret:   firstNonEmpty(r.Header.Get("X-Anser-Secret"), r.URL.Query().Get("secret")),
+	}
+	ev.EventType = firstNonEmpty(
+		r.Header.Get("X-Anser-Event"),
+		r.URL.Query().Get("eventType"),
+	)
+	ev.DedupeKey = firstNonEmpty(
+		r.Header.Get("X-Anser-Dedupe-Key"),
+		r.Header.Get("X-Anser-Event-Id"),
+		r.URL.Query().Get("dedupeKey"),
+	)
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed != "" && strings.HasPrefix(trimmed, "{") {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(raw, &obj) == nil {
+			pick := func(keys ...string) string {
+				for _, key := range keys {
+					if rv, ok := obj[key]; ok {
+						var s string
+						if json.Unmarshal(rv, &s) == nil && strings.TrimSpace(s) != "" {
+							return strings.TrimSpace(s)
+						}
+					}
+				}
+				return ""
+			}
+			if ev.EventType == "" {
+				ev.EventType = pick("eventType", "event_type", "type")
+			}
+			if ev.DedupeKey == "" {
+				ev.DedupeKey = pick("dedupeKey", "dedupe_key", "eventId", "event_id", "id")
+			}
+			if ev.Secret == "" {
+				ev.Secret = pick("secret")
+			}
+			if payloadRaw, ok := obj["payload"]; ok && len(payloadRaw) > 0 {
+				ev.Payload = string(payloadRaw)
+			} else {
+				ev.Payload = trimmed
+			}
+		} else {
+			ev.Payload = trimmed
+		}
+	} else if trimmed != "" {
+		ev.Payload = trimmed
+	}
+	if ev.EventType == "" {
+		ev.EventType = "webhook"
+	}
+	res, err := g.svc.IngestCrewSourceEvent(ev)
+	if err != nil {
+		code := http.StatusBadRequest
+		if strings.Contains(err.Error(), "不存在") {
+			code = http.StatusNotFound
+		} else if strings.Contains(err.Error(), "密钥") {
+			code = http.StatusForbidden
+		}
+		writeError(w, code, err.Error())
+		return
+	}
+	code := http.StatusOK
+	if res.Status == "triggered" {
+		code = http.StatusAccepted
+	}
+	writeJSON(w, code, res)
+}
+
+// handleRuns handles POST /runs.
 func (g *Gateway) handleRuns(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "只支持 POST")
@@ -112,10 +252,31 @@ func (g *Gateway) handleRuns(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req RunRequest
-	// 限制请求体大小：一个任务列表不该有几十兆。
+	// Limit the request body size: a task list should not be tens of megabytes.
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON: "+err.Error())
+		return
+	}
+
+	if req.Workflow != nil {
+		if strings.TrimSpace(req.Workflow.Goal) == "" {
+			req.Workflow.Goal = req.Goal
+		}
+		if strings.TrimSpace(req.Workflow.Dir) == "" {
+			req.Workflow.Dir = req.Dir
+		}
+		id, err := g.svc.StartCrewWorkflow(*req.Workflow)
+		if err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"id":       id,
+			"workflow": true,
+			"steps":    len(req.Workflow.Steps),
+			"url":      "/runs/" + id,
+		})
 		return
 	}
 
@@ -124,10 +285,11 @@ func (g *Gateway) handleRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 给了 tasks 就用给的，没给就让 planner 拆。
+	// Use the provided tasks if any; otherwise let the planner split the goal.
 	//
-	// 两条路径的差别只在「图从哪来」，之后完全一样 ——
-	// 所以拆解放在这里，而不是让执行器知道有两种输入。
+	// The two paths differ only in where the graph comes from; everything after
+	// that is identical — so planning lives here rather than teaching the
+	// executor about two kinds of input.
 	if len(req.Tasks) == 0 {
 		tasks, err := g.planTasks(r.Context(), req)
 		if err != nil {
@@ -137,13 +299,13 @@ func (g *Gateway) handleRuns(w http.ResponseWriter, r *http.Request) {
 		req.Tasks = tasks
 	}
 
-	// 归一化角色：调用方写 "coder" 这类近义词是自然的，
-	// 不该让整次运行失败。
+	// Normalize roles: callers naturally write synonyms such as "coder"; that
+	// should not fail the whole run.
 	for i := range req.Tasks {
 		req.Tasks[i].Role = normalizeRole(req.Tasks[i].Role)
 	}
 
-	// 换目录（如果请求指定了）。
+	// Change directory (if specified by the request).
 	if req.Dir != "" {
 		if err := g.svc.SetWorkDir(req.Dir); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -173,38 +335,15 @@ func (g *Gateway) handleRuns(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// planTasks 让 planner 拆解目标。
+// planTasks lets the planner break down the goal.
+//
+// Delegates to CrewService.PlanTasks — the breakdown logic is maintained in
+// one place, shared by the gateway and the UI (and future preview features).
 func (g *Gateway) planTasks(ctx context.Context, req RunRequest) ([]RunTask, error) {
-	if g.svc.adapter == nil {
-		return nil, fmt.Errorf("没有可用的 adapter，无法拆解任务；请直接提供 tasks")
-	}
-
-	model := req.Model
-	if model == "" {
-		model = g.svc.modelForRole("planner")
-	}
-
-	// 在一个临时目录里跑 planner：它只产出 JSON，不该碰用户的项目。
-	tmp, err := os.MkdirTemp("", "anser-plan-")
-	if err != nil {
-		return nil, fmt.Errorf("创建规划目录失败: %w", err)
-	}
-	defer os.RemoveAll(tmp)
-
-	resolver := &AdapterResolver{Adapter: g.svc.adapter, Model: model}
-	text, err := resolver.Resolve(tmp, nil, planPrompt(req.Goal))
-	if err != nil {
-		return nil, fmt.Errorf("规划失败: %w", err)
-	}
-
-	tasks, err := ParsePlan(text)
-	if err != nil {
-		return nil, fmt.Errorf("规划输出无法解析: %w", err)
-	}
-	return tasks, nil
+	return g.svc.PlanTasks(req.Goal)
 }
 
-// handleRunByID 处理 GET /runs/{id} 和 /runs/{id}/events。
+// handleRunByID handles GET /runs/{id} and /runs/{id}/events.
 func (g *Gateway) handleRunByID(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/runs/")
 	if path == "" {
@@ -219,7 +358,7 @@ func (g *Gateway) handleRunByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// /runs/{id}/accept 与 /runs/{id}/discard
+	// /runs/{id}/accept and /runs/{id}/discard
 	if strings.HasSuffix(path, "/accept") {
 		id := strings.TrimSuffix(path, "/accept")
 		msg, err := g.svc.Accept(id)
@@ -254,11 +393,229 @@ func (g *Gateway) handleRunByID(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tree)
 }
 
-// streamEvents 用 SSE 推送运行状态。
+// handleCrewMCP is the local HTTP MCP service (Streamable HTTP) used by Crew
+// sessions.
 //
-// 为什么是 SSE 而不是 WebSocket：这里只需要服务端单向推，
-// 而 SSE 是普通 HTTP、能用 curl 直接看、不需要额外的握手协议。
-// 对「脚本里盯着一次运行」这个场景，curl 可用是很实际的好处。
+// Path: /crew-mcp/<run-id>/<node-id>
+// Currently exposes ask_agent, post_board, and read_board so members can ask
+// each other questions and share updates via the team board while executing
+// tasks. The service only listens on 127.0.0.1 and shares the gateway's
+// lifecycle.
+func (g *Gateway) handleCrewMCP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "只支持 POST")
+		return
+	}
+	rest := strings.TrimPrefix(r.URL.Path, "/crew-mcp/")
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+		writeError(w, http.StatusNotFound, "缺少运行或节点 id")
+		return
+	}
+	runID, nodeID := parts[0], parts[1]
+
+	var req struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  string          `json:"method"`
+		Params  json.RawMessage `json:"params"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      nil,
+			"error":   map[string]any{"code": -32700, "message": "invalid JSON: " + err.Error()},
+		})
+		return
+	}
+	// Notifications (no id) need no response body; notifications/initialized
+	// takes this path.
+	if len(req.ID) == 0 || string(req.ID) == "null" {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	writeResult := func(result any) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result":  result,
+		})
+	}
+	writeRPCError := func(code int, msg string) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"error":   map[string]any{"code": code, "message": msg},
+		})
+	}
+
+	switch req.Method {
+	case "initialize":
+		var params struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &params)
+		version := strings.TrimSpace(params.ProtocolVersion)
+		if version == "" {
+			version = "2025-03-26"
+		}
+		writeResult(map[string]any{
+			"protocolVersion": version,
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "anser-crew", "version": "0.1.0"},
+			"instructions":    "anser-crew 提供 ask_agent（向另一位成员提问）、post_board（把进展/发现/失败假设/阻塞/求助发到团队共享黑板，可选 to 指定接收成员）和 read_board（读取团队黑板最近消息）。跨成员协作优先用黑板共享信息，避免重复尝试。",
+		})
+	case "ping":
+		writeResult(map[string]any{})
+	case "tools/list":
+		writeResult(map[string]any{
+			"tools": []any{
+				map[string]any{
+					"name":        "ask_agent",
+					"description": "Ask another member of this Crew a question and wait for their reply. Only use when you genuinely need information from that member.",
+					"inputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"to": map[string]any{
+								"type":        "string",
+								"description": "Target member name or id",
+							},
+							"question": map[string]any{
+								"type":        "string",
+								"description": "The question to ask",
+							},
+						},
+						"required": []string{"to", "question"},
+					},
+				},
+				map[string]any{
+					"name":        "post_board",
+					"description": "Post a short update to the shared team board so other members can see progress, findings, failed hypotheses, blockers, or requests in real time.",
+					"inputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"kind": map[string]any{
+								"type":        "string",
+								"enum":        []string{"progress", "finding", "failed_hypothesis", "blocker", "request", "update"},
+								"description": "Message kind",
+							},
+							"text": map[string]any{
+								"type":        "string",
+								"description": "Concise message text",
+							},
+							"to": map[string]any{
+								"type":        "string",
+								"description": "Optional target member name or id",
+							},
+						},
+						"required": []string{"text"},
+					},
+				},
+				map[string]any{
+					"name":        "read_board",
+					"description": "Read recent messages from the shared team board.",
+					"inputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"kind": map[string]any{
+								"type":        "string",
+								"description": "Optional filter: progress/finding/failed_hypothesis/blocker/request/update",
+							},
+							"limit": map[string]any{
+								"type":        "integer",
+								"description": "Max messages to return (default 20)",
+							},
+						},
+					},
+				},
+			},
+		})
+	case "tools/call":
+		var params struct {
+			Name      string `json:"name"`
+			Arguments struct {
+				To       string `json:"to"`
+				Question string `json:"question"`
+				Kind     string `json:"kind"`
+				Text     string `json:"text"`
+				Limit    int    `json:"limit"`
+				AfterID  string `json:"afterId"`
+			} `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			writeRPCError(-32602, "invalid params: "+err.Error())
+			return
+		}
+		switch params.Name {
+		case "ask_agent":
+			answer, err := g.svc.askCrewPeer(r.Context(), runID, nodeID, params.Arguments.To, params.Arguments.Question)
+			if err != nil {
+				writeResult(map[string]any{
+					"content": []any{map[string]any{"type": "text", "text": "提问失败：" + err.Error()}},
+					"isError": true,
+				})
+				return
+			}
+			writeResult(map[string]any{
+				"content": []any{map[string]any{"type": "text", "text": answer}},
+				"isError": false,
+			})
+		case "post_board":
+			post, err := g.svc.postCrewBoardByNode(runID, nodeID, params.Arguments.Kind, params.Arguments.Text, params.Arguments.To)
+			if err != nil {
+				writeResult(map[string]any{
+					"content": []any{map[string]any{"type": "text", "text": "发布黑板消息失败：" + err.Error()}},
+					"isError": true,
+				})
+				return
+			}
+			writeResult(map[string]any{
+				"content": []any{map[string]any{"type": "text", "text": "已发布到团队黑板：" + post.ID}},
+				"isError": false,
+			})
+		case "read_board":
+			limit := params.Arguments.Limit
+			if limit <= 0 {
+				limit = 20
+			}
+			posts, err := g.svc.readCrewBoardPostsAfter(runID, params.Arguments.Kind, params.Arguments.AfterID, limit)
+			if err != nil {
+				writeResult(map[string]any{
+					"content": []any{map[string]any{"type": "text", "text": "读取黑板失败：" + err.Error()}},
+					"isError": true,
+				})
+				return
+			}
+			if len(posts) == 0 {
+				writeResult(map[string]any{
+					"content": []any{map[string]any{"type": "text", "text": "（团队黑板暂无消息）"}},
+					"isError": false,
+				})
+				return
+			}
+			var b strings.Builder
+			for _, post := range posts {
+				b.WriteString(post.ID + " " + CrewBoardPostLine(post) + "\n")
+			}
+			writeResult(map[string]any{
+				"content": []any{map[string]any{"type": "text", "text": strings.TrimSpace(b.String())}},
+				"isError": false,
+			})
+		default:
+			writeRPCError(-32601, "unknown tool: "+params.Name)
+		}
+	default:
+		writeRPCError(-32601, "method not found: "+req.Method)
+	}
+}
+
+// streamEvents pushes run status via SSE.
+//
+// Why SSE instead of WebSocket: only server-to-client push is needed, and SSE
+// is plain HTTP, viewable directly with curl, and needs no extra handshake
+// protocol. Being curl-friendly is a real benefit for "watch a run from a
+// script".
 func (g *Gateway) streamEvents(w http.ResponseWriter, r *http.Request, id string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -270,10 +627,11 @@ func (g *Gateway) streamEvents(w http.ResponseWriter, r *http.Request, id string
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	// 每 500ms 推一次状态。
+	// Push status every 500ms.
 	//
-	// 不用事件订阅是因为 Snapshot 已经是完整快照，而推送频率
-	// 由这里控制 —— 订阅模式在节点频繁变化时会推得过密。
+	// No event subscription because Snapshot is already a complete snapshot and
+	// the push frequency is controlled here — a subscription model would push
+	// too often when nodes change frequently.
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -288,8 +646,8 @@ func (g *Gateway) streamEvents(w http.ResponseWriter, r *http.Request, id string
 			if err != nil {
 				continue
 			}
-			// 只在内容变化时推：状态没变时重复推会让客户端
-			// 做无谓的重渲染。
+			// Push only when content changes: resending an unchanged state would
+			// make the client re-render needlessly.
 			if string(body) == last {
 				continue
 			}
@@ -300,7 +658,8 @@ func (g *Gateway) streamEvents(w http.ResponseWriter, r *http.Request, id string
 			}
 			flusher.Flush()
 
-			// 终态：推完就断开，让客户端知道不用再等。
+			// Terminal state: close after pushing so the client knows it need
+			// not wait any longer.
 			if tree.Status != "active" {
 				return
 			}
@@ -308,14 +667,14 @@ func (g *Gateway) streamEvents(w http.ResponseWriter, r *http.Request, id string
 	}
 }
 
-// writeJSON 输出 JSON 响应。
+// writeJSON writes a JSON response.
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// writeError 输出一个错误响应。
+// writeError writes an error response.
 func writeError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]any{"error": msg})
 }

@@ -6,6 +6,7 @@ import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion } fr
 import type { Transition, Variants } from "motion/react";
 import { Check, ChevronDown, Search, X } from "lucide-react";
 import { motionTokens } from "../lib/motion-tokens";
+import { ArcTooltip } from "../tooltip/tooltip";
 import styles from "./morph-select.module.css";
 
 export interface MorphSelectOption {
@@ -15,6 +16,8 @@ export interface MorphSelectOption {
   icon?: ReactNode;
   /** Short trailing detail such as an offset or a count. Rendered with tabular numerals. A node is accepted so a row can carry coloured counters instead of plain text. */
   meta?: ReactNode;
+  /** Extra trailing action rendered in the open list only (just before the check mark). */
+  trailing?: ReactNode;
   /** Extra words that match this option when searching. */
   keywords?: string;
   disabled?: boolean;
@@ -64,6 +67,12 @@ export interface MorphSelectProps {
   name?: string;
   disabled?: boolean;
   className?: string;
+  /** Fixed action row pinned below the scrolling options (e.g. "New run"), styled like an option. */
+  footerAction?: {
+    label: ReactNode;
+    onClick?: () => void;
+    disabled?: boolean;
+  };
 }
 
 type Section = { key: string; label?: string; options: MorphSelectOption[] };
@@ -85,13 +94,12 @@ const GROW = physical(.28, 0), SHRINK = physical(.24, 0), GLIDE = physical(.18, 
 const NARROW = physical(.26, 0);
 /** The lifted label travels a touch faster than the surface folds, so the closing edge never catches it. */
 const FLY = physical(.22, 0);
-/* Arc 原版：关闭时圆角是 lid/2（胶囊形），打开时是 22px。
-   我们的设置页是 7px 圆角的紧凑风格，胶囊形放进去像两个应用拼在一起。
-   改成 7px / 10px —— 关闭时与分段按钮一致，打开时略大一点区分浮层。
-   这两个值是本地适配，改回去就恢复原版外观。
+/* Local radius overrides: 7px when closed matches the segmented buttons; 10px when open is
+   slightly larger to distinguish the floating surface. Restoring the old values restores the
+   original appearance.
 
-   允许按实例覆盖：项目切换器是胶囊形（原本就是 999px 圆角），
-   强制套 7px 会把一个圆角徽章变成方按钮。 */
+   Overridable per instance: the project switcher is pill-shaped (999px radius), and forcing
+   7px would turn a rounded badge into a square button. */
 const CLOSED_RADIUS = 7;
 const OPEN_RADIUS = 10;
 const TYPEAHEAD_RESET = 600, PAGE = 8;
@@ -117,8 +125,8 @@ function normalize(items: MorphSelectItem[]): Section[] {
 }
 
 function matches(option: MorphSelectOption, needle: string) {
-  // meta 可能是节点（带颜色的计数），节点不能拼进搜索串，
-  // 只在它是字符串时参与匹配。需要搜的词用 keywords 显式声明。
+  // meta may be a node (a coloured counter); nodes cannot be interpolated into a search string,
+  // so only string meta participates in matching. Searchable words should be declared via keywords.
   const meta = typeof option.meta === "string" ? option.meta : "";
   return `${option.label} ${meta} ${option.keywords ?? ""}`.toLowerCase().includes(needle);
 }
@@ -139,7 +147,7 @@ const triggerWidth = (node: HTMLElement) => {
 };
 
 export function MorphSelect({ label, hideLabel = false, items, value, defaultValue = null, onValueChange, placeholder = "Select", searchable = "auto", searchPlaceholder,
-  panelWidth = 272, maxListHeight = 296, closedRadius = CLOSED_RADIUS, openRadius = OPEN_RADIUS, align = "start", name, disabled = false, className }: MorphSelectProps) {
+  panelWidth = 272, maxListHeight = 296, closedRadius = CLOSED_RADIUS, openRadius = OPEN_RADIUS, align = "start", name, disabled = false, className, footerAction }: MorphSelectProps) {
   const reduced = useReducedFlag();
   const uid = useId();
   const labelId = `${uid}-label`, listId = `${uid}-list`, optionId = (index: number) => `${uid}-option-${index}`;
@@ -167,8 +175,8 @@ export function MorphSelect({ label, hideLabel = false, items, value, defaultVal
   const [active, setActive] = useState<string | null>(null);
   const [change, setChange] = useState<Change>({ key: 0, value: null, dir: 1, fly: null });
 
-  // 圆角按实例取值。放进 ref 而不是直接闭包捕获，
-  // 是因为 place() 被 useCallback 固定，改常量不该重建它。
+  // Radius is per instance. Stored in a ref rather than captured directly in the closure
+  // because place() is fixed by useCallback and changing constants should not rebuild it.
   const radiusRef = useRef({ closed: closedRadius, open: openRadius });
   radiusRef.current = { closed: closedRadius, open: openRadius };
 
@@ -413,20 +421,22 @@ export function MorphSelect({ label, hideLabel = false, items, value, defaultVal
 
       <motion.div className={styles.shape} style={{ width: shapeW, height: shapeH, borderRadius: radius }}>
         <div className={styles.lid}>
-          <button ref={triggerRef} type="button" className={styles.trigger} role="combobox" aria-labelledby={labelId} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
-            aria-activedescendant={open && !canSearch && current !== null ? optionId(indexOf.get(current) ?? 0) : undefined}
-            disabled={disabled} inert={showSearch || undefined} tabIndex={showSearch ? -1 : 0}
-            onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } if (open) close(true); else openList(); }}
-            onKeyDown={event => onKey(event, false)} onKeyUp={event => { if (event.key === " ") window.setTimeout(() => { suppressClick.current = false; }); }}>
-            <span ref={slotRef} className={styles.slot} data-hidden={showSearch || undefined}>
-              <AnimatePresence initial={false} custom={changeForLayer}>
-                <motion.span key={layerKey} className={styles.layer} custom={changeForLayer} variants={reduced ? valueFade : valueVariants} initial="enter" animate="rest" exit="exit"
-                  transition={reduced ? { duration: motionTokens.duration.instant } : changeForLayer.fly ? { x: FLY, y: FLY, opacity: { duration: 0 } } : { y: GLIDE, opacity: { duration: motionTokens.duration.fast, ease: enter }, filter: { duration: motionTokens.duration.fast, ease: enter } }}>
-                  {renderValue(selectedOption)}
-                </motion.span>
-              </AnimatePresence>
-            </span>
-          </button>
+          <ArcTooltip content={open ? undefined : selectedOption?.label} side="top">
+            <button ref={triggerRef} type="button" className={styles.trigger} role="combobox" aria-labelledby={labelId} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
+              aria-activedescendant={open && !canSearch && current !== null ? optionId(indexOf.get(current) ?? 0) : undefined}
+              disabled={disabled} inert={showSearch || undefined} tabIndex={showSearch ? -1 : 0}
+              onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } if (open) close(true); else openList(); }}
+              onKeyDown={event => onKey(event, false)} onKeyUp={event => { if (event.key === " ") window.setTimeout(() => { suppressClick.current = false; }); }}>
+              <span ref={slotRef} className={styles.slot} data-hidden={showSearch || undefined}>
+                <AnimatePresence initial={false} custom={changeForLayer}>
+                  <motion.span key={layerKey} className={styles.layer} custom={changeForLayer} variants={reduced ? valueFade : valueVariants} initial="enter" animate="rest" exit="exit"
+                    transition={reduced ? { duration: motionTokens.duration.instant } : changeForLayer.fly ? { x: FLY, y: FLY, opacity: { duration: 0 } } : { y: GLIDE, opacity: { duration: motionTokens.duration.fast, ease: enter }, filter: { duration: motionTokens.duration.fast, ease: enter } }}>
+                    {renderValue(selectedOption)}
+                  </motion.span>
+                </AnimatePresence>
+              </span>
+            </button>
+          </ArcTooltip>
 
           {canSearch && <motion.div className={styles.searchRow} inert={!showSearch || undefined} initial={false}
             animate={showSearch ? { opacity: 1, filter: "blur(0px)" } : { opacity: 0, filter: reduced ? "blur(0px)" : `blur(${blur.subtle}px)` }}
@@ -463,13 +473,14 @@ export function MorphSelect({ label, hideLabel = false, items, value, defaultVal
                   const index = indexOf.get(option.value) ?? 0;
                   const isSelected = option.value === selected, isActive = option.value === current;
                   return <div key={option.value} id={optionId(index)} role="option" aria-selected={isSelected} aria-disabled={option.disabled || undefined}
-                    className={styles.option} data-active={isActive || undefined}
+                    title={option.label} className={styles.option} data-active={isActive || undefined}
                     ref={node => { if (node) optionRefs.current.set(option.value, node); else optionRefs.current.delete(option.value); }}
                     onPointerMove={event => { if (event.pointerType === "mouse" && !option.disabled && option.value !== current) setActive(option.value); }}
                     onPointerDown={event => event.preventDefault()}
                     onClick={event => commit(option, event.currentTarget)}>
                     <span className={styles.optionValue} data-part="value">{option.icon && <span className={styles.icon} aria-hidden="true">{option.icon}</span>}<span className={styles.valueText}>{option.label}</span></span>
                     {option.meta && <span className={styles.meta}>{option.meta}</span>}
+                    {option.trailing && <span className={styles.trailing}>{option.trailing}</span>}
                     <span className={styles.check} data-on={isSelected || undefined} aria-hidden="true"><Check size={16} strokeWidth={1.75} /></span>
                   </div>;
                 });
@@ -483,6 +494,24 @@ export function MorphSelect({ label, hideLabel = false, items, value, defaultVal
               {resultCount === 0 && <p className={styles.empty}>No matches for â{query.trim()}â</p>}
             </div>
           </div>
+          {footerAction ? (
+            <button
+              type="button"
+              className={`${styles.option} ${styles.optionAction}`}
+              disabled={footerAction.disabled || !footerAction.onClick}
+              onPointerDown={event => event.stopPropagation()}
+              onClick={event => {
+                event.stopPropagation();
+                if (footerAction.disabled || !footerAction.onClick) return;
+                close(false);
+                footerAction.onClick();
+              }}
+            >
+              <span className={styles.optionValue}>
+                <span className={styles.valueText}>{footerAction.label}</span>
+              </span>
+            </button>
+          ) : null}
         </motion.div>
       </motion.div>
     </motion.div>

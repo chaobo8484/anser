@@ -6,15 +6,15 @@ import (
 	"strings"
 )
 
-// appVersion 与 build/config.yml 里的 info.version 保持一致。
-// 需要时可用 -ldflags "-X main.appVersion=x.y.z" 在构建时覆盖。
+// appVersion stays in sync with info.version in build/config.yml.
+// It can be overridden at build time with -ldflags "-X main.appVersion=x.y.z" if needed.
 var appVersion = "0.1.0"
 
-// AppService 暴露给前端调用的 Go 方法。
-// 前端通过 bindings 生成的 TypeScript 代理调用，无需手写 IPC 通道。
+// AppService exposes Go methods for the frontend to call.
+// The frontend calls them through TypeScript proxies generated from bindings; no hand-written IPC channel needed.
 type AppService struct{}
 
-// AppInfo 是前端渲染的运行环境信息。
+// AppInfo is runtime environment info rendered by the frontend.
 type AppInfo struct {
 	AppVersion string `json:"appVersion"`
 	Wails      string `json:"wails"`
@@ -22,7 +22,7 @@ type AppInfo struct {
 	Platform   string `json:"platform"`
 }
 
-// GetInfo 返回当前运行环境信息。
+// GetInfo returns current runtime environment info.
 func (a *AppService) GetInfo() AppInfo {
 	return AppInfo{
 		AppVersion: appVersion,
@@ -32,7 +32,7 @@ func (a *AppService) GetInfo() AppInfo {
 	}
 }
 
-// wailsVersion 从构建信息里读取实际编译进来的 Wails 版本。
+// wailsVersion reads the actual compiled Wails version from build info.
 func wailsVersion() string {
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
@@ -46,7 +46,25 @@ func wailsVersion() string {
 	return "unknown"
 }
 
-// Ping 用于验证前端 → Go 的调用链路是否畅通。
+// Ping verifies that the frontend -> Go call path works.
 func (a *AppService) Ping(message string) string {
 	return "pong ← " + message
+}
+
+// LaunchAtLogin reports whether the app is registered to launch automatically at login.
+func (a *AppService) LaunchAtLogin() (bool, error) {
+	return getLaunchAtLogin()
+}
+
+// SetLaunchAtLogin enables or disables launching automatically at login.
+func (a *AppService) SetLaunchAtLogin(enabled bool) error {
+	return setLaunchAtLogin(enabled)
+}
+
+// OpenAppDevTools opens the native Wails DevTools window for the main app
+// window, matching Wails' default behavior.
+func (a *AppService) OpenAppDevTools() {
+	if win := mainWin.Load(); win != nil {
+		win.OpenDevTools()
+	}
 }

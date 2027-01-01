@@ -1,29 +1,31 @@
-import { Info, Keyboard, SlidersHorizontal, Terminal, type LucideProps } from 'lucide-react'
+import { Frame, Globe, Info, SlidersHorizontal, Terminal, type LucideProps } from 'lucide-react'
 import type { ComponentType } from 'react'
 
 /**
- * 设置分类的元数据。
+ * Metadata for settings categories.
  *
- * 单独抽一个模块，是因为分类同时被两处用到：
- *   - Sidebar 在「设置」下面渲染折叠的子项列表
- *   - Settings 根据选中的分类渲染右侧内容
- * 放在 Settings.tsx 里会让 Sidebar 反过来依赖视图组件，
- * 也容易形成循环引用。
+ * Extracted into its own module because categories are used in two places:
+ *   - Sidebar renders the collapsible sub-item list under "Settings"
+ *   - Settings renders the right-side content based on the selected category
+ * Keeping it in Settings.tsx would make Sidebar depend on a view component
+ * and easily create circular imports.
  *
- * 为什么没有独立的「外观」分类：
- * 主题、字号、语言都属于「应用长什么样、说什么话」，
- * 拆成两页只会让用户在两个页面之间来回跳。Magpie 也是把它们
- * 全放在「常规」里。分类留给真正不同维度的东西（代理、快捷键、关于）。
+ * Why no separate "Appearance" category:
+ * Theme, font size, and language are all about "what the app looks like and
+ * what language it speaks"; splitting them into two pages only makes users
+ * jump back and forth. Categories are reserved for genuinely different
+ * dimensions (agent, about).
  */
 
-export type SettingsCategory = 'general' | 'agent' | 'shortcuts' | 'about'
+export type SettingsCategory = 'general' | 'agent' | 'canvas' | 'browser' | 'about'
 
-export const SETTINGS_ORDER: SettingsCategory[] = ['general', 'agent', 'shortcuts', 'about']
+export const SETTINGS_ORDER: SettingsCategory[] = ['general', 'agent', 'canvas', 'browser', 'about']
 
-/** 分类图标。与 Magpie 一致，用图标帮用户建立位置记忆。 */
+/** Category icons. Icons help users build positional memory. */
 export const SETTINGS_ICON: Record<SettingsCategory, ComponentType<LucideProps>> = {
   general: SlidersHorizontal,
   agent: Terminal,
-  shortcuts: Keyboard,
+  canvas: Frame,
+  browser: Globe,
   about: Info,
 }

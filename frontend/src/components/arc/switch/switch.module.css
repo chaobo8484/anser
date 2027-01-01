@@ -1,0 +1,82 @@
+.root {
+  --sw-w: calc(42px * var(--ui-scale));
+  --sw-h: calc(24px * var(--ui-scale));
+  --sw-pad: calc(3px * var(--ui-scale));
+
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+  width: var(--sw-w);
+  height: var(--sw-h);
+  padding: var(--sw-pad);
+  border: 0;
+  border-radius: var(--radius-pill, 999px);
+  background: color-mix(in oklab, var(--foreground) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 7%, transparent);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.root[data-checked] {
+  background: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, #000 8%, transparent);
+}
+
+.thumb {
+  display: block;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  border-radius: var(--radius-pill, 999px);
+  background: #fff;
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 8%),
+    0 1px 2px rgb(0 0 0 / 22%);
+  will-change: transform, width;
+  transition: box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .root:not(:disabled):hover {
+    background: color-mix(in oklab, var(--foreground) 20%, transparent);
+  }
+
+  .root[data-checked]:not(:disabled):hover {
+    background: color-mix(in oklab, var(--accent) 90%, #000);
+  }
+
+  .root:not(:disabled):hover .thumb {
+    box-shadow:
+      0 0 0 0.5px rgb(0 0 0 / 10%),
+      0 2px 4px rgb(0 0 0 / 26%);
+  }
+}
+
+.root:focus-visible {
+  outline: calc(2px * var(--ui-scale)) solid var(--accent);
+  outline-offset: calc(2px * var(--ui-scale));
+}
+
+.root:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root,
+  .thumb {
+    transition: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .root {
+    box-shadow: inset 0 0 0 1px var(--foreground);
+  }
+}

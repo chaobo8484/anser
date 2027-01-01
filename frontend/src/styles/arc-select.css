@@ -1,59 +1,61 @@
-/* ---------------- Arc morph-select 的本地适配 ----------------
+/* ---------------- Local adaptation of Arc morph-select ----------------
 
-   Arc 的组件用 CSS Modules，样式是原版设计：
-   胶囊形触发器、16px 圆角的选项行、独立的浮层阴影。
-   我们的设置页是 7px 圆角的紧凑风格，直接放进来会像两个不同的应用拼在一起。
+   Arc's component uses CSS Modules with its original design:
+   a pill-shaped trigger, 16px-radius option rows, and a separate overlay shadow.
+   Our settings page uses a compact 7px-radius style, so dropping it in as-is would look
+   like two different apps stitched together.
 
-   这里只覆盖三处差异，其余（动画、布局、键盘）完全沿用原版：
-     1. 圆角从胶囊形改成 7px，与设置页的分段按钮一致
-     2. 选项行高度收到 32px，贴近设置页的紧凑节奏
-     3. 浮层顶部那条分隔线的内缩收窄
+   Only three differences are overridden here; everything else (animation, layout, keyboard)
+   follows the original:
+     1. Radius changes from pill-shaped to 7px, matching the settings page's segmented buttons
+     2. Option row height reduced to 32px, matching the settings page's compact rhythm
+     3. The inset of the divider at the top of the overlay is reduced
 
-   选择器写法：
-   CSS Modules 生成的类名形如 _shape_acge1_10 —— 前缀 + 文件哈希 + 行号。
-   哈希每次构建都会变，不能写死，所以用 [class*='_shape_'] 做子串匹配。
-   这不是 :global() —— 那是 CSS Modules 专属语法，在普通 CSS 文件里无效，
-   会原样输出成非法选择器（第一次就是这么踩坑的）。
+   Selector convention:
+   CSS Modules generate class names like _shape_acge1_10 — prefix + file hash + line number.
+   The hash changes on every build, so it cannot be hard-coded; use [class*='_shape_'] for substring matching.
+   This is not :global() — that is CSS Modules-only syntax and has no effect in a plain CSS file;
+   it is emitted verbatim as an invalid selector (that was the first pitfall here).
 
-   全部规则都限定在 .settings 下，避免影响以后在别处使用的同一个组件。 */
+   All rules are scoped under .settings to avoid affecting other uses of the same component. */
 
-/* 注意：触发器和浮层的圆角不是 CSS 控制的。
-   组件用 motion 把 borderRadius 写成内联样式（morph-select.tsx 的 CLOSED_RADIUS / OPEN_RADIUS），
-   内联优先级最高，这里写 CSS 覆盖不了。要改圆角得改那两个常量。
-   下面的规则只处理 CSS 能控制的部分。 */
+/* Note: the trigger and overlay radii are not controlled by CSS.
+   The component uses motion to set borderRadius as an inline style (CLOSED_RADIUS / OPEN_RADIUS in morph-select.tsx),
+   and inline styles win; CSS here cannot override them. Change those two constants to change the radius.
+   The rules below only handle the parts CSS can control. */
 
-/* 选项行的高亮和行本身跟着圆角一起改小，否则圆角对不上浮层 */
+/* Option row highlight and row shrink together with the radius, otherwise corners do not match the overlay */
 .settings [class*='_option_'],
 .settings [class*='_highlight_'] {
   border-radius: calc(6px * var(--ui-scale));
 }
 
-/* 选项行高度：原版 36px 对紧凑的设置页偏高，收到 32px */
+/* Option row height: the original 36px is tall for the compact settings page; reduce to 32px */
 .settings [class*='_option_'] {
   min-height: calc(32px * var(--ui-scale));
 }
 
-/* 浮层顶部的分隔线原本内缩 14px，我们的行更窄，收到 10px 更协调 */
+/* The divider at the top of the overlay was inset 14px; our rows are narrower, so 10px fits better */
 .settings [class*='_listFace_']::before {
   right: calc(10px * var(--ui-scale));
   left: calc(10px * var(--ui-scale));
 }
 
-/* root 默认 justify-items: start，会在容器里靠左。
-   设置行的控件统一靠右，这里改成 end。 */
+/* root defaults to justify-items: start, which left-aligns inside the container.
+   Settings row controls are right-aligned, so change it to end. */
 .settings [class*='_root_'] {
   justify-items: end;
 }
 
-/* 触发器是原生 button，聚焦时浏览器会画一圈黑色默认轮廓。
-   原版没处理是因为它用在页面级表单里，而这里嵌在设置行中，
-   那圈黑框又粗又突兀，与整个界面的细描边风格完全不搭。
+/* The trigger is a native button, so the browser draws a default dark outline on focus.
+   The original didn't handle this because it is used in page-level forms, but here it is embedded
+   in a settings row; that thick dark ring clashes with the interface's thin-stroke style.
 
-   两种情况要分开：
-     - 鼠标点击后：组件会主动 focus() 触发器，浏览器判定为
-       :focus-visible，于是画出一圈蓝框。此时列表已经展开，
-       焦点在哪一目了然，这圈框只会脏，所以展开期间一律不画。
-     - 键盘 Tab 进来：没有展开，仍需一个可见的焦点标记。 */
+   Two cases need separate handling:
+     - After a mouse click: the component actively focuses the trigger, and the browser treats it as
+       :focus-visible and draws a blue ring. The list is already open at this point, so focus is
+       obvious and the ring is just noise; never draw it while open.
+     - Keyboard Tab: the list is not open, so a visible focus indicator is still needed. */
 .settings [class*='_root_'][data-open] [class*='_trigger_'] {
   outline: none;
 }

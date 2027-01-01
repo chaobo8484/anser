@@ -41,13 +41,13 @@
         </Dependencies>
         <Properties>
             <Framework>false</Framework>
-            <DisplayName>Agent Team</DisplayName>
-            <PublisherDisplayName>My Company</PublisherDisplayName>
-            <Description>Agent Team desktop app</Description>
+            <DisplayName>Anser</DisplayName>
+            <PublisherDisplayName>StratosPheres Labs</PublisherDisplayName>
+            <Description>Anser desktop app</Description>
             <Logo>Assets\AppIcon.png</Logo>
         </Properties>
     </PackageInformation>
-    <SaveLocation PackagePath="agent-team.msix" />
+    <SaveLocation PackagePath="anser.msix" />
     <PackageIntegrity>
         <CertificatePath></CertificatePath>
     </PackageIntegrity>

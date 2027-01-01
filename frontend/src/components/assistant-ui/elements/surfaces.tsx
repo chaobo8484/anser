@@ -7,7 +7,20 @@ import { useIsomorphicLayoutEffect } from "../utils/useIsomorphicLayoutEffect";
 
 export const paper = "bg-background border border-border/60 dark:bg-popover";
 
-export const floating = "bg-background border border-border/60 dark:bg-popover";
+/* Floating layers (menus, popover panels).
+ *
+ * Background uses pure white #FFFFFF instead of bg-background: the latter maps to --panel,
+ * which in the light theme is #fafafa -- almost identical to the page background, so when the
+ * layer sits on top its boundary can only be told by that border, making it look like a sticker.
+ *
+ * Pure white + one soft shadow is what conveys "floating". Only one shadow layer, on the same
+ * scale as the composer card (0 2px 8px) -- stacking multiple layers on a translucent background
+ * turns into a muddy stain; we hit that pitfall before.
+ *
+ * Dark mode still uses bg-popover: pure white is glaring in dark mode, while --popover is a
+ * dark gray one step lighter than --background, exactly the "floating" hierarchy. */
+export const floating =
+  "bg-white shadow-[0_4px_16px_0_rgb(0_0_0/0.10)] border border-border/60 dark:bg-popover dark:shadow-[0_4px_16px_0_rgb(0_0_0/0.4)]";
 
 export const field =
   "bg-foreground/[0.04] forced-colors:border dark:bg-foreground/[0.06]";

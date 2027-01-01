@@ -1,42 +1,41 @@
 :root {
   --bg: #fafafa;
+  --titlebar-bg: #f4f4f5;
+  --canvas-bg: #ffffff;
   --panel: #ffffff;
   --border: #e4e4e7;
   --text: #18181b;
   --muted: #71717a;
-  --accent: #0190fe;
+  --accent: #2479ff;
   color-scheme: light;
 
-  /* 以下取自 yetone/magpie 的 app.css 语义命名 */
-  --line: rgb(0 0 0 / 0.09); /* 面板之间的分隔线 */
-  --line-2: rgb(0 0 0 / 0.055); /* 更弱的一档，用于底栏上边 */
-  --pill: rgb(0 0 0 / 0.055); /* 悬停底 */
-  --fg-2: #52525b; /* 次级文字，未选中的行 */
-  --mark: #0190fe; /* 选中行的图标色 */
+  --line: rgb(0 0 0 / 0.09); /* Divider between panels */
+  --line-2: rgb(0 0 0 / 0.055); /* Subtler divider for footer top edge */
+  --pill: rgb(0 0 0 / 0.055); /* Hover surface */
+  --fg-2: #52525b; /* Secondary text for inactive rows */
+  --mark: #2479ff; /* Icon color for the active row */
 
-  /* 窗口按钮的悬停 / 按下底。深色下要换成浅色系，
-     否则 #e4e4e7 在深色标题栏上是一块刺眼的白。 */
+  /* Window button hover / pressed backgrounds; dark mode uses a light tint. */
   --btn-hover: #e4e4e7;
   --btn-active: #d4d4d8;
-  /* 关闭按钮沿用 Windows 的红色悬停，深浅色通用 */
+  /* Close button uses the Windows red hover in both themes. */
   --close-hover: #c42b1c;
   --close-active: #b32a1b;
 
-  /* 错误提示（Go 侧操作失败时浮在底部） */
+  /* Error notice (Go-side failures floating at the bottom). */
   --danger-bg: #fef2f2;
   --danger-line: #fecaca;
   --danger-fg: #991b1b;
 
-  /* 选中态（导航行、设置分类、顶部标签底衬）的投影。
-     选中项是「浮起来的一层」，只靠底衬颜色和背景差不够明显；
-     一层极浅的投影能把这一层从底面上托起来，而不像加粗那样抢注意力。
-     0.5px 的描边仍然单独用 --line 画，这里只管柔和的暗部。 */
+  /* Shadow for selected items (nav rows, settings categories, top tabs). */
   --shadow-sel: 0 1px 2px rgb(0 0 0 / 0.07), 0 1px 1px rgb(0 0 0 / 0.04);
 
-  /* 浮层（顶部标签的弹出菜单）的投影。范围比 --shadow-sel 大得多：
-     浮层是真的悬在内容之上，需要一圈扩散的暗部把它的边界交代清楚，
-     否则边缘会和下面的卡片糊在一起。 */
+  /* Shadow for floating layers (top-tab popovers). */
   --shadow-float: 0 10px 30px rgb(0 0 0 / 0.13), 0 2px 8px rgb(0 0 0 / 0.07);
+
+  /* Text selection: use an opaque light brand blue so selection stays uniform
+     across inline-code pills and other surfaces. */
+  --selection-bg: rgb(203 222 251);
 }
 
 * {
@@ -57,26 +56,28 @@ body {
   font-size: calc(14px * var(--ui-scale));
   -webkit-font-smoothing: antialiased;
   user-select: none;
-  /* 无边框窗口：内容贴边，不留白 */
+  /* Frameless window: content fills the edges without margins. */
   overflow: hidden;
 }
 
-/* ---------------- 自定义滚动条 ----------------
+/* Global text selection: translucent brand blue with normal text color in both themes. */
+::selection {
+  background-color: var(--selection-bg);
+  color: var(--text);
+}
 
-   WebView2 默认滚动条是系统绘制的：浅灰轨道 + 17px 宽，和这套细描边的
-   界面完全不搭，而且在深色主题下仍然是浅色轨道。
+/* Blue user bubbles have white text; use a darker blue selection to preserve contrast. */
+.chat-shell .aui-user-message-content::selection,
+.chat-shell .aui-user-message-content *::selection {
+  background-color: rgb(0 0 0 / 0.18);
+  color: #fff;
+}
 
-   这里改成自绘：8px 宽、透明轨道、圆角滑块，深浅色各一套颜色。
-   只在真正需要滚动时出现（内容不溢出就没有滑块），
-   并且覆盖式（overlay）不占布局宽度 —— 否则内容会在滚动条出现时跳一下。
+/* ---------------- Custom scrollbars ----------------
 
-   作用范围是所有应用级滚动容器，不含 crew 卡片内部（那些有自己的样式）。
-
-   `:not(.quiet-scrollbar)` 是必须的。assistant-ui 那套组件（对话记录、
-   工具输出、代码块）用的是 tailwind.css 里的 quiet-scrollbar 工具类，
-   而那个类写在 @layer utilities 里 —— 无分层的样式在层叠中永远压过
-   有分层的，所以这里不加排除的话，那边精心调的 10px 槽、内缩滑块、
-   拖拽态颜色会被这几条整个盖掉，看起来像是根本没生效。 */
+   Thin custom scrollbars: 8px wide, transparent track, rounded thumb, themed for
+   light and dark mode. The :not(.quiet-scrollbar) guard leaves assistant-ui's own
+   layered scrollbar utilities intact. */
 
 .app-main *:not(.quiet-scrollbar)::-webkit-scrollbar,
 .chat *:not(.quiet-scrollbar)::-webkit-scrollbar,
@@ -116,21 +117,21 @@ body {
   background: rgb(255 255 255 / 0.3);
 }
 
-/* 滚动条两端的按钮（上下箭头）系统默认会画，这里直接去掉 */
+/* Hide native scrollbar arrow buttons. */
 .app-main *:not(.quiet-scrollbar)::-webkit-scrollbar-button,
 .chat *:not(.quiet-scrollbar)::-webkit-scrollbar-button,
 .settings *:not(.quiet-scrollbar)::-webkit-scrollbar-button {
   display: none;
 }
 
-/* 角落方块：两个方向都能滚时右下角会出现，同样去掉 */
+/* Hide the scrollbar corner where both axes can scroll. */
 .app-main *:not(.quiet-scrollbar)::-webkit-scrollbar-corner,
 .chat *:not(.quiet-scrollbar)::-webkit-scrollbar-corner,
 .settings *:not(.quiet-scrollbar)::-webkit-scrollbar-corner {
   background: transparent;
 }
 
-/* 窗口外壳：侧边栏占满高度，右侧是标题栏 + 内容区 */
+/* App shell: sidebar spans full height; main area holds title bar + content. */
 .window {
   display: flex;
   flex-direction: row;
@@ -138,7 +139,7 @@ body {
   overflow: hidden;
 }
 
-/* 标题栏之下：内容区，纵向铺满 */
+/* Content column below the title bar, filling vertically. */
 .app-main {
   flex: 1;
   min-width: 0;
@@ -156,25 +157,21 @@ body {
   overflow: hidden;
 }
 
-/* ---------------- 自绘标题栏 ---------------- */
+/* ---------------- Custom title bar ---------------- */
 
 .titlebar {
   display: flex;
   align-items: stretch;
-  /* 高度 = 上下内边距 10 + 内容 26 + 10 = 46px，与 .side-top 一致。
-     原先 36px 是因为 lead 没有上下内边距；现在两边都留白了，
-     标题栏必须跟着长高，否则 lead 的内容区只剩 16px，26px 的按钮会溢出。
-     窗口按钮（.titlebar__btn）是 stretch，会跟着变成 46px 高；
-     顶部标签（.seg）用 top: 50% 居中，自动适应。 */
+  /* Height = 10px top padding + 26px content + 10px bottom padding = 46px,
+     matching .side-top. Window buttons stretch with the bar. */
   height: calc(46px * var(--ui-scale));
   flex: none;
-  background: var(--bg);
-  /* 顶部标签要相对整个标题栏居中，所以这里作为定位上下文 */
+  background: var(--titlebar-bg);
+  /* Positioning context for the centered top tabs. */
   position: relative;
 }
 
-/* 左侧整块作为拖动区。app-region: drag 需要 Go 侧开启
-   WebviewWindowOptions.NonClientRegionSupport。 */
+/* Draggable title-bar area (requires Wails NonClientRegionSupport). */
 .titlebar__drag {
   flex: 1;
   -webkit-app-region: drag;
@@ -186,26 +183,19 @@ body {
   flex: none;
 }
 
-/* 标题栏左侧（侧边栏收起时）：品牌 + 展开按钮。
-   横向标签是绝对定位居中的，不在这条 flex 流里。
-
-   这里的内边距、gap、品牌字号必须与侧边栏的 .side-top 完全一致，
-   否则切换时按钮会横向跳动。
-   注意不加底部 padding：标题栏高度固定 36px，
-   加了会让按钮偏离垂直中心。 */
+/* Title-bar leading area (sidebar collapsed): brand + expand button.
+   Padding, gap, and brand typography match .side-top so elements do not jump
+   when toggling the sidebar. */
 .titlebar__lead {
   display: flex;
   align-items: center;
   gap: calc(8px * var(--ui-scale));
   flex: 1;
   min-width: 0;
-  /* 上下各 10px、左右与 .side-top 一致。
-     上下对称后内容回到垂直正中（36px 高，中心 18px），
-     之前只给顶部留白会让内容下移 2.5px。
-     侧边栏的 .side-top 必须用同样的值，否则切换时按钮会纵向跳动。 */
+  /* Symmetric 10px vertical padding keeps content centered; match .side-top. */
   padding: calc(10px * var(--ui-scale)) calc(10px * var(--ui-scale))
     calc(10px * var(--ui-scale)) calc(18px * var(--ui-scale));
-  /* 拖动区：空白处仍可拖窗口 */
+  /* Draggable area: empty space can drag the window. */
   -webkit-app-region: drag;
   app-region: drag;
 }
@@ -237,11 +227,10 @@ body {
   display: flex;
   align-items: center;
   gap: calc(9px * var(--ui-scale));
-  /* 不用 flex: 1：标题栏比侧边栏宽得多，拉伸会把按钮推到最右。
-     保持内容宽度，按钮才能紧跟品牌，与侧边栏里的位置一致。 */
+  /* Do not flex-grow: keep the button next to the brand, matching the sidebar. */
   flex: none;
   min-width: 0;
-  /* 与 .side-name 保持一致，切换时视觉不跳 */
+  /* Match .side-name so switching layouts does not shift visually. */
   font-size: calc(15px * var(--ui-scale));
   font-weight: 600;
   line-height: 1.2;
@@ -257,21 +246,16 @@ body {
   text-overflow: ellipsis;
 }
 
-/* 品牌标记与 .side-logo svg 保持一致尺寸和对齐补偿 */
+/* Brand mark matches .side-logo svg in size and baseline compensation. */
 .titlebar__brand > svg {
   width: calc(18px * var(--ui-scale));
   height: calc(18px * var(--ui-scale));
   display: block;
-  /* 与 .side-logo 相同的下移，两种形态切换时标记位置才不跳 */
+  /* Same downward offset as .side-logo so switching layouts does not move the mark. */
   transform: translateY(1px);
 }
 
-/* 顶部形态的导航：横向标签条，参照 Magpie 的 .seg。
-   24px 高、6px 圆角、12.5px 字，选中项由一块滑动的底衬标记。
-
-   居中方式与 Magpie 一致：绝对定位 + translate(-50%, -50%)，
-   相对 .titlebar 居中，而不是相对 .titlebar__lead。
-   这样即使左侧品牌宽度变化，标签也始终在窗口正中。 */
+/* Top navigation: horizontal tab strip centered against the full title bar. */
 .seg {
   position: absolute;
   left: 50%;
@@ -283,16 +267,14 @@ body {
   flex: none;
   padding: calc(2px * var(--ui-scale));
   border-radius: calc(8px * var(--ui-scale));
-  /* 浮在 .titlebar__lead 的拖动区之上，否则点击会被窗口拖拽吞掉 */
+  /* Sits above the drag region so clicks are not swallowed as window drags. */
   z-index: 2;
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
 
-/* 选中底衬：绝对定位，位置与宽度由 spring.ts 的弹簧积分逐帧写入，
-   所以这里不设 transition —— 两者同时存在会互相打架。
-   投影与侧边栏的选中行同一套（--shadow-sel），
-   折叠态和展开态的选中标记看起来才是一回事。 */
+/* Active-tab thumb: position and width are written per frame, so there is no
+   position transition here (CSS transition would fight the animation loop). */
 .seg-thumb {
   position: absolute;
   left: 0;
@@ -304,10 +286,18 @@ body {
   pointer-events: none;
   z-index: 0;
   will-change: transform, width;
-  /* 位置与宽度由 spring.ts 逐帧写入，不能有 CSS 过渡，否则两者打架 */
-  transition: none;
-  /* 首帧不可见：effect 测量完位置才把它显出来 */
+  /* Interpolate transform and width with an ease-out curve to avoid spring overshoot. */
+  transition:
+    transform 0.22s cubic-bezier(0.32, 0.72, 0.28, 1),
+    width 0.22s cubic-bezier(0.32, 0.72, 0.28, 1),
+    opacity 0.12s ease;
+  /* Invisible on first frame until the layout effect measures position. */
   opacity: 0;
+}
+/* While the category text changes width, ResizeObserver syncs the thumb width per
+   frame; disable the width transition to avoid compounding both animations. */
+.seg[data-cat-anim] .seg-thumb {
+  transition: opacity 0.12s ease;
 }
 
 .seg .nav-row {
@@ -323,15 +313,14 @@ body {
   box-shadow: none;
 }
 
-/* 顶部标签的图标比侧边栏小一档，同样由 CSS 覆盖 lucide 的 size。
-   补偿量与侧边栏接近（实测偏上 1.33–2.0 逻辑像素），用同一个值。 */
+/* Top-tab icons are one size smaller; CSS overrides lucide's size and alignment. */
 .seg .nav-ic {
   width: calc(16px * var(--ui-scale));
   height: calc(16px * var(--ui-scale));
   --nav-ic-y: calc(1.25px * var(--ui-scale));
 }
 
-/* 选中项：底衬已经在下面，这里只提文字色，不再画自己的底 */
+/* Active item: the thumb provides the background; only text color changes here. */
 .seg .nav-row.on {
   background: transparent;
   box-shadow: none;
@@ -339,60 +328,76 @@ body {
   font-weight: 500;
 }
 
+/* When Settings is active, show the current category on the right side of the tab.
+   JS measures and writes the outer width in px; switching expands smoothly to the right. */
+.nav-row__cat {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  overflow: hidden;
+  margin-left: calc(-7px * var(--ui-scale));
+  margin-right: calc(-7px * var(--ui-scale));
+  font-weight: 400;
+  opacity: 0;
+  white-space: nowrap;
+  transition:
+    width 0.22s cubic-bezier(0.32, 0.72, 0.28, 1),
+    margin 0.22s cubic-bezier(0.32, 0.72, 0.28, 1),
+    opacity 0.16s ease;
+}
+.nav-row__cat[data-open] {
+  /* Keep the category label a little clear of the tab title: 1px + the row's 7px gap = 8px. */
+  margin-left: calc(1px * var(--ui-scale));
+  margin-right: 0;
+  opacity: 0.68;
+}
+.nav-row__cat-text {
+  display: inline-block;
+  flex: none;
+  white-space: nowrap;
+}
+
 .seg .nav-row:hover:not(.on) {
   background: var(--pill);
   color: var(--text);
 }
 
-/* ---------------- 顶部标签的设置分类浮层 ----------------
+/* ---------------- Top-tab Settings category popover ----------------
 
-   侧边栏收起后，「设置」的分类子项原本无处可去：它们渲染在 .side-foot 里，
-   而整个侧边栏此时是卸载状态。用户在顶部标签点了「设置」，
-   只能看到设置页却换不了分类，必须先把侧边栏展开 —— 多一步，而且不直观。
-
-   这里改成从「设置」标签向下弹出的浮层。与侧边栏里「子项从父项长出来」
-   是同一个隐喻，只是方向反过来：那边向上生长（父项固定在底部），
-   这边向下展开（父项在顶部）。
-
-   右边缘与「设置」标签对齐，用 JS 测量后写成 top / right。
-   不用 left: 0 + 宽度自适应：标签宽度随语言变化，
-   左对齐会让浮层偏到标签右侧一大截，看起来像没挂住。
-
-   用 fixed 而不是 absolute，并且挂到 body 上（见 NavList 里的 createPortal）：
-   标题栏只有 46px 高且 .app-main 有 overflow: hidden，
-   留在原地的话向下展开的部分会被整块裁掉，只剩顶上一丝。
-   用 fixed 时 left/top 相对视口，不受祖先的 transform 和裁剪影响。 */
+   When the sidebar is collapsed, Settings categories render in a fixed popover
+   below the top Settings tab, centered under the tab. Its fixed (widest-label)
+   width and position are measured by JS into a portal on body so overflow
+   clipping does not hide it. */
 
 .seg-menu {
   position: fixed;
-  /* top / right 由 NavList 测量后内联写入，与「设置」标签对齐 */
+  /* top / left / width are measured and written inline by NavList; the width
+     stays fixed regardless of the Settings tab's current category label. */
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: calc(1px * var(--ui-scale));
-  min-width: calc(150px * var(--ui-scale));
+  min-width: 0;
   padding: calc(4px * var(--ui-scale));
   border-radius: calc(10px * var(--ui-scale));
   background: var(--panel);
   box-shadow: inset 0 0 0 0.5px var(--line), var(--shadow-float);
-  /* 浮在最上层：它要盖住标题栏的标签和下面的内容区。
-     标题栏的按钮没有 z-index，内容区也没有，取 40 足够，
-     同时低于 morph-select 展开时的 30 之外的层级不会冲突（两者不会同时出现）。 */
+  /* Topmost layer: sits above the title bar and content area. */
   z-index: 40;
-  transform-origin: top right;
+  transform-origin: top center;
 }
 
-/* 进场 / 退场都由 data-state 决定：收起时浮层先播完动画再卸载，
-   否则点「设置」收起的瞬间它就消失了，和展开的过渡完全不对等。 */
+/* Enter/exit is driven by data-state: closing plays the exit animation before unmount. */
 .seg-menu[data-state='open'] {
   animation: seg-menu-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .seg-menu[data-state='closed'] {
-  /* 收起朝它挂着的那个标签缩回去，方向与进场相反 */
+  /* Collapse back toward the attached tab, reversing the enter direction. */
   animation: seg-menu-out 0.13s cubic-bezier(0.4, 0, 1, 1) both;
 }
 
-/* 从右上角长出来，和它挂着的那个标签有空间上的连续性 */
+/* Grow from the top-right corner for spatial continuity with the attached tab. */
 @keyframes seg-menu-in {
   from {
     opacity: 0;
@@ -415,8 +420,7 @@ body {
   }
 }
 
-/* 分类行。尺寸与侧边栏里的 .side-sub-row 一致：
-   同一份内容在两种形态下出现，行高和字号不一致会让人觉得是两个东西。 */
+/* Category rows match sidebar .side-sub-row dimensions so content looks consistent in both layouts. */
 .seg-menu__row {
   display: flex;
   align-items: center;
@@ -447,9 +451,8 @@ body {
   color: var(--text);
 }
 
-/* 选中：与侧边栏的子项同一套（卡片底 + 细描边 + 字重 + 图标提亮）。
-   浮层自己的底色就是 --panel，选中项再铺一层同色底等于没画，
-   所以这里换成 --pill 一档的浅色块，靠描边和字重区分。 */
+/* Active row matches sidebar sub-items (card surface, hairline, weight, icon highlight).
+   The popover already uses --panel, so use --pill for contrast instead. */
 .seg-menu__row.on {
   background: var(--pill);
   color: var(--text);
@@ -467,8 +470,7 @@ body {
   color: var(--mark);
 }
 
-/* 减少动效：直接出现 / 消失，不做缩放位移。
-   usePresence 在同样的媒体查询下会立刻卸载，两边一致。 */
+/* Reduced motion: show/hide immediately without scale or translate. */
 @media (prefers-reduced-motion: reduce) {
   .seg-menu,
   .seg-menu[data-state='open'],
@@ -480,157 +482,109 @@ body {
   }
 }
 
-/* ---------------- 侧边栏 ↔ 顶部的形变动画 ----------------
-   移植自 Magpie 的 nav-morph。
+/* ---------------- Sidebar ↔ top-tab morph animation ----------------
 
-   View Transitions 会把每个带 view-transition-name 的元素
-   在前后两帧各截一张图，自动补间。所以导航项看起来是从
-   左侧列表「飞」进顶部标签条的，而不是淡出再淡入。
-
-   时长与曲线取自 Magpie：
-     --morph-t:    .32s
-     --morph-ease: cubic-bezier(.77, 0, .175, 1)  —— Mac 侧边栏的 ease-in-ease-out
-   帧率抖动最明显的开头正好落在几乎没东西在动的时刻。 */
+   View Transitions snapshot elements with a view-transition-name before and after
+   the layout change and tween between them. Navigation items therefore appear to fly
+   from the sidebar list into the top tab strip rather than fading out and in. */
 
 :root {
   --morph-t: 0.32s;
   --morph-ease: cubic-bezier(0.77, 0, 0.175, 1);
 
-  /* 界面缩放系数。1 = 标准档，设置页可切到 0.9 / 1.12。
-     外壳里所有尺寸都写成 calc(Npx * var(--ui-scale))，
-     这样一个变量就能同时缩放字号、行高、图标和间距。
-     只改 font-size 不行：写死的行高会把放大后的文字裁掉。 */
+  /* UI scale factor (1 = default; settings can choose 0.9 / 1.12).
+     Shell dimensions use calc(Npx * var(--ui-scale)) so one variable scales font,
+     line heights, icons, and spacing together. */
   --ui-scale: 1;
 }
 
-/* ---------------- 深色主题 ----------------
+/* ---------------- Dark theme ----------------
 
-   品牌标记的黑白反转靠 currentColor 自动完成，不需要为深色单独写规则：
-   .side-logo 和 .titlebar__brand 都是 color: var(--text)，
-   这里把 --text 换成近白，方块就自动变成白底、鸟形透出深色页面。
-
-   但只改 --text 不够。--line / --line-2 / --pill 原本是
-   rgb(0 0 0 / α) 的半透明黑，深色下几乎看不见，必须换成半透明白。
-   这就是为什么这个块要整体覆盖变量，而不是只调几个颜色。
-
-   用 .dark 类而不是 @media (prefers-color-scheme: dark)：
-   主题有三档（浅色 / 深色 / 跟随系统），"跟随系统" 由 JS 解析成
-   确定的明暗后写类名。用媒体查询的话，用户手动选浅色时会被系统深色覆盖，
-   三档就没法各自独立生效了。
-
-   这也和 crew 组件的样式保持一致 —— 它们全部挂在 .dark 作用域下。 */
+   Theme selection uses a .dark class instead of prefers-color-scheme so the three
+   settings (light / dark / system) resolve explicitly in JS. */
 
 .dark {
   --bg: #18181b;
+  --titlebar-bg: #121214;
+  --canvas-bg: #1c1c20;
   --panel: #232326;
   --border: #2e2e33;
   --text: #f4f4f5;
   --muted: #a1a1aa;
-  --accent: #3ba0ff;
+  --accent: #2479ff;
   color-scheme: dark;
 
   --line: rgb(255 255 255 / 0.1);
   --line-2: rgb(255 255 255 / 0.06);
   --pill: rgb(255 255 255 / 0.07);
   --fg-2: #d4d4d8;
-  --mark: #3ba0ff;
+  --mark: #2479ff;
 
-  /* 窗口按钮悬停底换成半透明白，在深色标题栏上是一层微光而不是白块 */
+  /* Window button hover uses translucent white in dark mode. */
   --btn-hover: rgb(255 255 255 / 0.09);
   --btn-active: rgb(255 255 255 / 0.14);
   --close-hover: #c42b1c;
   --close-active: #b32a1b;
 
-  /* 错误提示：深色底 + 浅红字，保持可读又不刺眼 */
+  /* Error notice: dark background with light red text. */
   --danger-bg: #3a1d1d;
   --danger-line: #5c2a2a;
   --danger-fg: #fca5a5;
 
-  /* 深色下的投影要更黑、范围更小：浅色主题那层淡影
-     在深底上完全看不见，而大范围的黑影又会糊成一片脏灰。
-     加一条极淡的白色内高光，让选中项看起来是被顶光照亮的一层。 */
+  /* Dark shadows are deeper and tighter so selected items stay lifted without muddying. */
   --shadow-sel: 0 1px 2px rgb(0 0 0 / 0.4), 0 1px 1px rgb(0 0 0 / 0.25);
 
-  /* 深色浮层：黑影要更实，同时补一圈极淡的白色描边充当「受光边缘」。
-     纯黑影在深底上会糊成一块没有边界的面，看不出这是一层浮起来的卡片。 */
+  /* Floating layers use a stronger shadow to separate from the dark background. */
   --shadow-float: 0 12px 34px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.4);
+
+  /* Brighter selection background for contrast against near-white text. */
+  --selection-bg: rgb(29 61 114);
 }
 
 
-/* 侧边栏面板整体作为一个元素滑出/滑入 */
+/* Sidebar panel slides out/in as one view-transition element. */
 .nav-morph .sidebar {
   view-transition-name: side;
 }
 
-/* 导航项：只保留 group 的位移补间，去掉新旧两份的淡入淡出。
-   否则同一个按钮会以两张半透明图叠着移动，文字重影。 */
+/* Navigation rows do not fly between layouts; the browser reflows the nav normally. */
 .nav-morph .nav-row {
   view-transition-name: none;
 }
 
-.nav-morph .nav-row[data-view='crew'] {
-  view-transition-name: nav-crew;
-}
+/* Content area opts out of view transitions so dense crew layouts do not shimmer
+   from cross-fading snapshots; it simply reflows. */
 
-.nav-morph .nav-row[data-view='tasks'] {
-  view-transition-name: nav-tasks;
-}
-
-.nav-morph .nav-row[data-view='settings'] {
-  view-transition-name: nav-settings;
-}
-
-/* 每个导航项的新旧快照不各自淡入淡出，位置由 group 的补间负责。
-   这样按钮是「整体飞过去」，而不是「旧的一个淡出、新的一个淡入」。
-   注意只能关掉 old/new，group 的补间必须保留，否则按钮不会移动。 */
-::view-transition-old(nav-crew),
-::view-transition-new(nav-crew),
-::view-transition-old(nav-tasks),
-::view-transition-new(nav-tasks),
-::view-transition-old(nav-settings),
-::view-transition-new(nav-settings) {
-  /* 关闭默认的 fade-in / fade-out，只留 group 的位移 */
-  animation: none;
-  /* 快照完全不透明，避免半透明叠加导致文字发灰 */
-  opacity: 1;
-  mix-blend-mode: normal;
-}
-
-/* 页面作为整体平移，而不是两份叠着淡入淡出 —— 后者会让每一行文字重影 */
-.nav-morph .content {
-  view-transition-name: page;
-}
-
-/* 所有组默认的时长与曲线 */
+/* Default transition duration and easing for all view-transition groups. */
 ::view-transition-group(*) {
   z-index: 1;
   animation-duration: var(--morph-t);
   animation-timing-function: var(--morph-ease);
 }
 
-/* 截图不缩放，按元素自身尺寸绘制 */
+/* Disable root cross-fade; keep only the sidebar slide. Do not hide root with
+   display:none because the sidebar positions against it. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  opacity: 1;
+  mix-blend-mode: normal;
+}
+
+/* Snapshots keep their own size instead of scaling. */
 ::view-transition-old(*),
 ::view-transition-new(*) {
   inline-size: auto;
   block-size: auto;
 }
 
-/* 侧边栏与根节点垫在导航项下面：否则固定的侧边栏会盖住飞行的按钮 */
+/* Keep sidebar and root below navigation rows in the transition stack. */
 ::view-transition-group(root),
 ::view-transition-group(side) {
   z-index: 0;
 }
 
-/* 页面只保留新的那份，避免两帧内容叠印 */
-::view-transition-old(page) {
-  display: none;
-}
-
-::view-transition-new(page) {
-  animation: none;
-}
-
-/* 侧边栏自己滑进滑出，与导航项的飞行叠加 */
+/* Sidebar slides in/out on its own. */
 ::view-transition-old(side):only-child {
   animation: side-out var(--morph-t) var(--morph-ease) both;
 }
@@ -651,7 +605,7 @@ body {
   }
 }
 
-/* 减少动效：不做形变，直接切换 */
+/* Reduced motion: no morph, switch instantly. */
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*),
   ::view-transition-old(*),
@@ -659,22 +613,18 @@ body {
     animation: none !important;
   }
 }
-   指针在侧边栏移动时，行文字按到指针的距离被点亮：
-   径向渐变裁到文字形状上（background-clip: text），
-   圆心是 --lx（指针的横向位置），亮度是 --si（0–1）。
-
-   渐变三段与 Magpie 一致：
-     0–12%   全亮（--hot）
-     45%     45% 的 hot 混 far
-     100%    --far（原色提亮 15% × --si） */
+/* Pointer-following highlight: row text brightens by distance from the pointer.
+   A radial gradient is clipped to the text glyphs (background-clip: text); --lx is
+   the pointer x position and --si is brightness (0–1).
+   Gradient stops: 0–12% full hot, 45% mix of hot and far, 100% far. */
 
 @supports (color: color-mix(in oklab, red, blue)) {
-  /* 高亮生效时，原本的悬停底色让位，避免和渐变打架 */
+  /* Highlight mode disables the plain hover background to avoid conflicts. */
   .navlamp .nav-row:hover:not(.on) {
     background: transparent;
   }
 
-  /* 行的文字：默认色作为渐变里的「远色」基准 */
+  /* Base row text color acts as the far stop of the gradient. */
   .nav-row > span {
     --lo: var(--fg-2);
   }
@@ -695,8 +645,7 @@ body {
     color: transparent;
   }
 
-  /* 图标也跟着亮，但亮度取文字在图标中心处的值（--iw），
-     这样指针滑过文字时图标会自然明暗，而不是整块跳变 */
+  /* Icons brighten using the intensity at the icon center (--iw). */
   .nav-row > .nav-ic.lit {
     --lo: var(--muted);
     --hi: var(--text);
@@ -707,7 +656,7 @@ body {
   }
 }
 
-/* 减少动效时不做任何渐变，回到普通悬停 */
+/* Reduced motion: no gradient, use normal hover instead. */
 @media (prefers-reduced-motion: reduce) {
   .nav-row > span.lit,
   .nav-row > .nav-ic.lit {
@@ -730,20 +679,20 @@ body {
   cursor: default;
   padding: 0;
   transition: background-color 0.1s ease;
-  /* 按钮区不能参与拖动，否则点击会被窗口拖拽吞掉 */
+  /* Window buttons must not trigger drag. */
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
-/* Windows 原生标题栏字形。Segoe Fluent Icons 是 Windows 11 的图标字体，
-   Segoe MDL2 Assets 是 Windows 10 的，两者码位相同，按顺序回退即可。
-   字号 11px 与放大后的标题栏按钮比例协调。 */
+/* Native Windows caption glyphs: Segoe Fluent Icons on Windows 11,
+   Segoe MDL2 Assets on Windows 10 use the same code points.
+   Font size 11px matches the scaled title-bar buttons. */
 .titlebar__glyph {
   font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets', sans-serif;
   font-size: calc(11px * var(--ui-scale));
   line-height: 1;
   font-weight: normal;
   font-style: normal;
-  /* 图标字体不能被子像素抗锯齿影响，否则细笔画会发虚 */
+  /* Disable subpixel smoothing on icon font to keep strokes crisp. */
   -webkit-font-smoothing: antialiased;
   speak: never;
 }
@@ -756,7 +705,7 @@ body {
   background: var(--btn-active);
 }
 
-/* 关闭按钮沿用 Windows 的红色悬停 */
+/* Close button uses the Windows red hover. */
 .titlebar__btn--close:hover {
   background: var(--close-hover);
   color: #ffffff;
@@ -767,7 +716,7 @@ body {
   color: #ffffff;
 }
 
-/* ---------------- 内容区 ---------------- */
+/* ---------------- Content area ---------------- */
 
 .crew-shell {
   flex: 1;
@@ -778,22 +727,17 @@ body {
   overflow: auto;
 }
 
-/* AgentCrew 的根节点自带背景，但只包裹内容高度。
-   让它撑满容器，避免底部露出 body 底色形成断层。 */
+/* AgentCrew root only backgrounds its content height; stretch it to fill the shell. */
 .crew-shell > .usr-crew {
   flex: 1;
 }
 
-/* ---------------- 侧边栏（参照 yetone/magpie）----------------
-   尺寸取自 Magpie 的 app.css：
-   宽度 224px（窄窗口 196px）、行高 34px、圆角 7px、
-   图标 18px。 */
+/* ---------------- Sidebar ---------------- */
 
 .sidebar {
   position: relative;
   flex: none;
-  /* 宽度由 Sidebar.tsx 的内联样式覆盖（拖动可调），这里的默认值也跟随缩放。
-     内联样式那边同样乘了 --ui-scale，两处保持一致。 */
+  /* Default width; Sidebar.tsx can override it inline (resizable) using the same scale. */
   width: calc(224px * var(--ui-scale));
   display: flex;
   flex-direction: column;
@@ -802,7 +746,7 @@ body {
   transition: width 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 折叠：宽度收到 0，边框一并去掉，内容区自然占满 */
+/* Collapsed: width 0 and border removed so content fills the window. */
 .sidebar--collapsed {
   width: 0;
   border-right: none;
@@ -815,20 +759,14 @@ body {
   }
 }
 
-/* 顶部：标题栏的左端，高度与 TitleBar 一致，可拖动窗口。
-
-   左侧内边距 18px 让品牌与导航行的左边缘对齐
-   （.side-scroll 的 10px + .nav-row 的 8px = 18px）。
-   标题栏的 .titlebar__lead 必须用同样的值，切换时按钮位置才不会跳。 */
+/* Top: left end of the title bar, matching TitleBar height and draggable.
+   18px left padding aligns the brand with nav-row edges (10px + 8px). */
 .side-top {
   flex: none;
   display: flex;
   align-items: center;
   gap: calc(8px * var(--ui-scale));
-  /* 不写固定 height：上下内边距各 10px + 内容 26px = 46px，
-     由内容自然撑开。写死 36px 会让 box-sizing: border-box 把内边距
-     算进高度，内容区只剩 16px，26px 的按钮会溢出。
-     .titlebar__lead 在标题栏里也是这个高度，两边切换时按钮位置才对得上。 */
+  /* No fixed height: 10px top + 26px content + 10px bottom = 46px, matching .titlebar__lead. */
   padding: calc(10px * var(--ui-scale)) calc(10px * var(--ui-scale))
     calc(10px * var(--ui-scale)) calc(18px * var(--ui-scale));
   -webkit-app-region: drag;
@@ -839,9 +777,7 @@ body {
   display: flex;
   align-items: center;
   gap: calc(9px * var(--ui-scale));
-  /* 不用 flex: 1：那会把折叠按钮推到侧边栏右边缘，
-     而标题栏里按钮紧跟品牌，切换时位置就跳。
-     保持内容宽度，按钮在两种状态下都紧跟品牌。 */
+  /* Do not flex-grow: keep the collapse button next to the brand as in the title bar. */
   flex: none;
   min-width: 0;
 }
@@ -849,26 +785,21 @@ body {
 .side-logo {
   display: flex;
   flex: none;
-  /* 品牌标记是实心圆角方块，方块本身吃 currentColor：
-     浅色主题下 --text 近黑 → 黑底、鸟形镂空透出页面底色；
-     深色主题下 --text 变白 → 白底、鸟形透出深色页面。
-     两套主题共用一条规则，不需要各写一份。 */
+  /* Brand mark inherits currentColor, flipping automatically between themes. */
   color: var(--text);
-  /* 方块的墨迹中心就是几何中心，而文字字形在行盒里偏下，
-     所以下移一点才和「Anser」对齐。数值由像素扫描定。 */
+  /* Optical alignment with the wordmark baseline. */
   transform: translateY(1px);
 }
 
 .side-logo svg {
   width: calc(18px * var(--ui-scale));
   height: calc(18px * var(--ui-scale));
-  /* 去掉 svg 默认的 inline 基线间隙，否则容器高度会比 18px 多出几个像素，
-     把 flex 的居中和下面文字的对齐都带偏 */
+  /* Remove the default inline baseline gap on svg. */
   display: block;
 }
 
 .side-name {
-  /* 比导航行（14px）大一号，建立标题层级 */
+  /* One step larger than nav rows (14px) for hierarchy. */
   font-size: calc(15px * var(--ui-scale));
   font-weight: 600;
   line-height: 1.2;
@@ -883,7 +814,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  /* 26×26：满足最小点击区域，同时与 36px 的标题栏留出上下各 5px */
+  /* 26×26 meets the minimum click target and centers in the 36px bar. */
   width: calc(26px * var(--ui-scale));
   height: calc(26px * var(--ui-scale));
   padding: 0;
@@ -892,7 +823,7 @@ body {
   background: transparent;
   color: var(--muted);
   cursor: default;
-  /* 按钮不能参与拖动，否则点不到 */
+  /* Button must not trigger window drag. */
   -webkit-app-region: no-drag;
   app-region: no-drag;
   transition: background-color 0.12s ease, color 0.12s ease;
@@ -903,7 +834,7 @@ body {
   color: var(--text);
 }
 
-/* 滚动区：分组与页面按钮 */
+/* Scroll area: groups and page buttons. */
 .side-scroll {
   flex: 1;
   min-height: 0;
@@ -916,7 +847,7 @@ body {
   display: none;
 }
 
-/* 上下还有内容时淡出边缘，避免被裁的行看起来压在线上 */
+/* Fade edges when more content is available above/below. */
 .side-scroll.more-below {
   -webkit-mask-image: linear-gradient(#000 calc(100% - 24px), transparent);
   mask-image: linear-gradient(#000 calc(100% - 24px), transparent);
@@ -936,23 +867,15 @@ body {
   display: flex;
   flex-direction: column;
   gap: calc(1px * var(--ui-scale));
-  /* 与品牌之间的呼吸。原先由分组标题的上内边距提供，
-     分组标题删掉后改由这里负责。 */
+  /* Spacing between brand and nav items. */
   padding-top: calc(10px * var(--ui-scale));
-  /* 选中底衬是 absolute 定位，需要一个定位祖先。 */
+  /* Positioning context for the absolute selection thumb. */
   position: relative;
 }
 
-/* 侧边栏的选中底衬 —— 与顶部标签的 .seg-thumb 是同一套机制，
-   只是走纵向而不是横向。
- *
- * 位置与高度由 spring.ts 的弹簧积分逐帧写入（见 NavList 里那段
- * effect），所以这里**不能**有 transition：两者同时存在会互相打架。
- *
- * 视觉上和原来的 .nav-row.on 完全一致（卡片底 + 细描边 + 浅投影），
- * 区别只是它现在是一块独立移动的图层，而不是每行自己画一个。
- * 这样切换选中项时看到的是「一块底衬滑过去」，而不是「旧的高亮
- * 瞬间消失、新的瞬间出现」。 */
+/* Sidebar selection thumb: vertical counterpart of .seg-thumb.
+ * Position and height are written per frame by spring integration, so no
+ * position/height transition here. */
 .nav-thumb {
   position: absolute;
   left: 0;
@@ -964,15 +887,17 @@ body {
   pointer-events: none;
   z-index: 0;
   will-change: transform, height;
-  /* 位置与高度由 spring.ts 逐帧写入，不能有 CSS 过渡 */
-  transition: none;
-  /* 首帧不可见：effect 测量完位置才把它显出来，
-     否则会看到一块底衬闪在左上角。透明度由 JS 直接写。 */
+  /* Transform and height are written by NavList's effect; CSS interpolates them.
+   * Ease-out avoids spring overshoot, and transform/height share the same timing. */
+  transition:
+    transform 0.22s cubic-bezier(0.32, 0.72, 0.28, 1),
+    height 0.22s cubic-bezier(0.32, 0.72, 0.28, 1),
+    opacity 0.12s ease;
+  /* Invisible on first frame until the effect measures position. */
   opacity: 0;
 }
 
-/* 底衬已经在下面了，选中行自己不再画背景和投影，只提文字色。
-   和 .seg .nav-row.on 的处理方式一致。 */
+/* The thumb supplies the active background; the row only changes text styling. */
 .nav .nav-row.on {
   background: transparent;
   box-shadow: none;
@@ -980,13 +905,13 @@ body {
   font-weight: 500;
 }
 
-/* 行要浮在底衬之上，否则底衬会把文字盖住。 */
+/* Rows sit above the thumb so text is not covered. */
 .nav .nav-row {
   position: relative;
   z-index: 1;
 }
 
-/* 页面行：34px 高、7px 圆角、图标与文字间距 10px */
+/* Navigation row: 34px high, 7px radius, 10px icon-text gap. */
 .nav-row {
   display: flex;
   align-items: center;
@@ -1013,17 +938,14 @@ body {
   text-overflow: ellipsis;
 }
 
-/* 悬停：弱一档的底，文字提到正文色 */
+/* Hover: subtle background and full text color. */
 .nav-row:hover:not(.on) {
   background: var(--pill);
   color: var(--text);
 }
 
-/* 选中行本身的视觉已经移交给 .nav-thumb（那块滑动底衬）——
-   选中行自己不再画背景和投影，否则会看到「底衬 + 行自己的底」两层叠在一起，
-   移动时边缘会露出双影。
- 
-   这里保留 font-weight 和 color：文字是行自己的，不该跟着底衬走。 */
+/* Active-row visuals are handled by .nav-thumb; keep only text color and weight here
+   to avoid double backgrounds while the thumb moves. */
 .nav-row.on {
   background: transparent;
   color: var(--text);
@@ -1031,32 +953,25 @@ body {
   font-weight: 500;
 }
 
-/* 图标：未选中偏灰，选中提亮 */
+/* Icons: muted when inactive, highlighted when active. */
 .nav-ic {
   flex: none;
-  /* 覆盖 lucide 的 size 属性：CSS 的 width/height 优先级更高，
-     所以尺寸统一在这里控制，组件里不用改。 */
+  /* Override lucide's size prop via CSS width/height. */
   width: calc(18px * var(--ui-scale));
   height: calc(18px * var(--ui-scale));
-  /* 两个可调参数拆成变量，避免「翻转」和「对齐补偿」互相覆盖：
-       --nav-ic-y     垂直对齐补偿，不同容器取值不同
-       --nav-ic-flip  1 = 正常，-1 = 上下翻转
-     transform 只在这里声明一次，各处只改变量，
-     就不用和 .seg / .side-foot 的选择器优先级打架。 */
+  /* Two variables avoid conflicts between vertical compensation and flip:
+       --nav-ic-y    vertical alignment offset
+       --nav-ic-flip 1 = normal, -1 = vertical flip */
   --nav-ic-y: calc(1.25px * var(--ui-scale));
   --nav-ic-flip: 1;
-  /* 视觉对齐补偿。实测：图标墨迹中心比文字墨迹中心偏上约 1.3 逻辑像素，
-     因为 lucide 的 24×24 画布让墨迹居中，而文字的行高（normal）
-     让字形在盒子里偏下。用 transform 下移，不影响布局。
-     1.25px 是像素级扫描后残余误差最小的值（±0.33px，即半个物理像素）。
-     scaleY 绕元素中心翻转，不改变包围盒，所以不会破坏这个补偿。 */
+  /* Optical alignment: lucide ink sits about 1.3 logical px higher than text ink. */
   transform: translateY(var(--nav-ic-y)) scaleY(var(--nav-ic-flip));
   color: var(--muted);
   transition: color 0.12s ease;
 }
 
-/* 上下翻转的图标。用于 Crew：lucide 的 git-fork 是「上二下一」，
-   翻转后成「上一二下」，读作一个主代理派生出多个子代理。 */
+/* Vertically flipped icon used for Crew (git-fork flipped to show one parent
+   branching into multiple children). */
 .nav-ic--flip-y {
   --nav-ic-flip: -1;
 }
@@ -1065,11 +980,9 @@ body {
   color: var(--mark);
 }
 
-/* 底部：设置按钮 + 网关状态，与滚动区之间一条细线。
-   这里刻意不用 gap：设置分类收起时高度会塌到 0，
-   但 flex gap 不会跟着消失，元素最终卸载时就会跳 2px。
-   间距改由 .side-sub-inner 的 margin-bottom 提供，
-   它随内容一起被 overflow: hidden 裁掉，收起过程是连续的。 */
+/* Footer: Settings button + gateway status, separated from the scroll area.
+   No gap here because the Settings categories collapse to 0 height; spacing lives
+   inside .side-sub-inner and clips smoothly with overflow: hidden. */
 .side-foot {
   flex: none;
   display: flex;
@@ -1078,43 +991,30 @@ body {
   border-top: 0.5px solid var(--line-2);
 }
 
-/* 底部的设置项与主导航同宽同高，左侧内边距对齐滚动区里的行 */
+/* Footer rows match main nav dimensions and horizontal padding. */
 .side-foot .nav-row {
   padding: 0 calc(8px * var(--ui-scale));
 }
 
-/* 底部的「设置」行**不参与**滑动底衬 —— 它在 .side-foot 里，
-   和 .nav 是两个独立的容器，一块底衬没法在两者之间连续移动
-   （中间隔着一条分隔线和 10px 内边距）。
- 
-   所以这里恢复它自己的选中样式，和主导航行的外观保持一致。
-   代价是：从主导航切到「设置」时，看不到底衬滑过去 ——
-   底衬会停在最后选中的主导航项上。这是有意的取舍：
-   让底衬跨容器飞过去需要把它提到 .sidebar 层级并手动处理坐标，
-   复杂度远超收益。 */
+/* Settings row lives in .side-foot, outside the sliding-thumb container, so it uses
+   its own active style matching the main nav. */
 .side-foot .nav-row.on {
   background: var(--panel);
   box-shadow: inset 0 0 0 0.5px var(--line), var(--shadow-sel);
 }
 
-/* 底部行的图标再补 0.5px：.side-foot 的 padding 与滚动区不同，
-   实测墨迹中心偏上 0.67px，比滚动区里的行多 0.3px。 */
+/* Footer icons need an extra 0.5px vertical offset because padding differs. */
 .side-foot .nav-ic {
   --nav-ic-y: calc(1.75px * var(--ui-scale));
 }
 
-/* ---------------- 设置分类（侧边栏内的折叠子项） ----------------
+/* ---------------- Settings categories (collapsible sidebar sub-items) ----------------
 
-   设置是一个可展开的父项：选中它时，各分类在它上方展开。
-   这样设置页内部不再需要第二栏导航，窗口只有「侧边栏 + 内容」两级。
+   Settings is an expandable parent: categories expand above/below it. The collapse
+   animation uses grid-template-rows 0fr -> 1fr so content height does not need JS
+   measurement and survives font-size scale changes. */
 
-   展开动画用 grid-template-rows 0fr → 1fr：
-   它能从 0 动画到「内容实际高度」，不需要在 JS 里量高度，
-   也不会因为字号档位切换而失效。 */
-
-/* 外层只负责高度动画：一行 grid，行高从 0fr 到 1fr 可插值。
-   data-state 由 usePresence 写入：展开播进场，收起先播退场再卸载。
-   两边都用 grid-template-rows，所以「长出来」和「收回去」是同一套几何。 */
+/* Outer wrapper handles the height animation; data-state is written by usePresence. */
 .side-sub {
   display: grid;
   grid-template-rows: 1fr;
@@ -1126,14 +1026,8 @@ body {
 }
 
 .side-sub[data-state='closed'] {
-  /* 高度和透明度分成两条动画：
-     高度用 ease（快进慢收，像东西被抽走），透明度用 linear 且大部分时间
-     保持在 1 —— 合成一条动画的话，ease 的缓动会让透明度在 40ms 就见底，
-     文字先消失、容器再挤扁，读起来是「先变空」而不是「整块收起」。
-
-     高度用 ease-out 而不是 ease：ease 是「慢起快中慢收」，在 40ms 就掉掉
-     一半以上，看起来像被突然抽走；ease-out 起步就动、后段减速，
-     收缩更均匀，也更像「收起来」而不是「塌下去」。 */
+  /* Height and opacity use separate animations so easing does not drain opacity early.
+     Height uses ease-out so the collapse feels even rather than abrupt. */
   animation:
     side-sub-out 0.16s cubic-bezier(0.32, 0.72, 0.28, 1) both,
     side-sub-fade 0.16s linear both;
@@ -1150,7 +1044,7 @@ body {
   }
 }
 
-/* 退场：高度从 1fr 回到 0fr，只负责几何 */
+/* Exit geometry: height from 1fr to 0fr. */
 @keyframes side-sub-out {
   from {
     grid-template-rows: 1fr;
@@ -1160,8 +1054,7 @@ body {
   }
 }
 
-/* 退场：透明度单独一条，只在最后 35% 才开始收。
-   两条动画分开，缓动才不会互相拖累。 */
+/* Exit opacity: separate animation that starts fading only in the final 35%. */
 @keyframes side-sub-fade {
   from {
     opacity: 1;
@@ -1174,27 +1067,20 @@ body {
   }
 }
 
-/* 内层放实际内容。min-height: 0 是 0fr 收放能生效的前提：
-   grid 项默认 min-height: auto 会撑住内容高度，动画就收不回去。 */
+/* Inner wrapper holds content. min-height: 0 is required for 0fr collapse to work. */
 .side-sub-inner {
   display: flex;
   flex-direction: column;
   gap: calc(1px * var(--ui-scale));
   min-height: 0;
-  /* 与父项之间留一点间隔，读起来才像「设置」的下级 */
+  /* Small gap below the parent item to imply hierarchy. */
   margin-bottom: calc(2px * var(--ui-scale));
-  /* 层级靠缩进表达，缩进量只要「看得出是下级」就够了。
-     之前是 margin 15 + padding 9 = 24px，子项图标几乎对齐到父项文字上，
-     左侧空出一大块，看起来像整体右移而不是缩进。
-     14px 大约是一个图标宽度的 0.8 倍：足够读出层级，又不会让整列偏离。
-
-     不再单独写 padding-left —— 那条 1px 竖线去掉之后，
-     padding 和 margin 在视觉上已经没有区别，两个值合成一个更清楚。 */
+  /* Indent symmetrically on both sides so the active background stays a clean shape. */
   margin-left: calc(14px * var(--ui-scale));
+  margin-right: calc(14px * var(--ui-scale));
 }
 
-/* 分类行：比主导航矮一档、字号小一号，并靠左侧缩进表达层级。
-   缩进是关键 —— 没有它，子项和主导航看起来是平级的。 */
+/* Category row: one step shorter and smaller than main nav; indentation conveys hierarchy. */
 .side-sub-row {
   display: flex;
   align-items: center;
@@ -1225,24 +1111,12 @@ body {
   color: var(--text);
 }
 
-/* 选中：与主导航的 .nav-row.on 用同一套标记（卡片底 + 细描边 + 字重），
-   这样「通用」和它上方的「Crew」看起来是同一个层级的选中态，
-   而不是「父项有底、子项只有变色」两套规则。
-   底衬是半透明的，压在「设置」的卡片底上也不会糊成一块。 */
+/* Active state matches main nav rows (card surface, hairline border, heavier text). */
 .side-sub-row.on {
   background: var(--panel);
   color: var(--text);
   box-shadow: inset 0 0 0 0.5px var(--line), var(--shadow-sel);
   font-weight: 500;
-}
-
-/* 深色下子项与父项（「设置」）的 --panel 是同一个色值，
-   两层卡片叠在一起会糊成一块，看不出哪个是选中的分类。
-   子项提亮一档，同时把描边调淡，层级才分得开。
-   这与 .settings__seg-btn.on 在深色下的处理是同一套做法。 */
-.dark .side-sub-row.on {
-  background: #35353a;
-  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.1), var(--shadow-sel);
 }
 
 .side-sub-row .nav-ic {
@@ -1255,13 +1129,8 @@ body {
   color: var(--mark);
 }
 
-/* 可展开父项右侧的箭头。侧边栏里内容向上展开，顶部标签里向下展开，
-   但两者都遵循同一条规则：展开时朝上、收起时朝下。
-   旋转而不是换图标，这样状态切换是连续的。
-
-   判断依据必须是 aria-expanded 而不是 .on：
-   选中某个分类后父项仍是 .on，但那时点父项是「收起」，
-   箭头跟着 .on 就会在收起状态下仍朝上，与实际状态相反。 */
+/* Expand/collapse chevron: rotates based on aria-expanded (not .on, because an open
+   parent remains .on after choosing a child and clicking it collapses). */
 .nav-chev {
   flex: none;
   margin-left: auto;
@@ -1276,7 +1145,13 @@ body {
   opacity: 1;
 }
 
-/* 右边缘：拖动改宽度。热区比线宽，但线本身不变 */
+/* In the auto-width top tab, margin-left:auto has no free space to consume;
+   give the chevron a little breathing room after the Settings label. */
+.seg .nav-row--exp .nav-chev {
+  margin-left: calc(4px * var(--ui-scale));
+}
+
+/* Right edge: drag to resize width. Hit area is wider than the visible line. */
 .side-edge {
   position: absolute;
   top: 0;
@@ -1288,7 +1163,7 @@ body {
   touch-action: none;
 }
 
-/* 拖动期间固定光标并禁掉选中，否则会误选文字 */
+/* Lock cursor and disable selection while resizing. */
 body.side-drag,
 body.side-drag * {
   cursor: col-resize !important;
@@ -1310,7 +1185,7 @@ body.side-drag * {
   user-select: text;
 }
 
-/* 加载 / 错误占位 */
+/* Loading / error placeholder */
 .boot {
   flex: 1;
   display: flex;
@@ -1348,30 +1223,10 @@ body.side-drag * {
   cursor: pointer;
 }
 
-/* 未实现的功能区占位 */
-.placeholder {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--muted);
-  font-size: calc(13px * var(--ui-scale));
-}
+/* ---------------- Settings page ----------------
 
-/* ---------------- 设置页 ----------------
-
-   分类导航在侧边栏里（「设置」下的折叠子项），这里只渲染选中分类的内容。
-   所以整个窗口只有「侧边栏 + 内容」两级，没有设置页自己的内导航栏。
-
-   三条从 Magpie 借来的规则：
-     1. 顶部用面包屑「设置 / 类别」，不用大标题 + 说明段 ——
-        设置页是工具，标题占三行高度只会把首屏内容挤下去。
-     2. 一个分组是一张卡片，行之间用 0.5px 细线分隔。
-        每行一张独立卡片会让界面碎成一片，扫读时眼睛要不停跳。
-     3. 控件贴右、尺寸紧凑：设置项的名字是主体，控件是配角。
-
-   所有尺寸都乘 --ui-scale，这样字号档位切换时设置页自己也会缩放 ——
-   否则用户把字号调大后，设置页反而成了最小的一块。 */
+   Category navigation lives in the sidebar; this pane renders only the selected
+   category. All dimensions scale with --ui-scale. */
 
 .settings {
   flex: 1;
@@ -1380,21 +1235,14 @@ body.side-drag * {
   background: var(--bg);
 }
 
-/* 内容区：唯一滚动容器，切换分类时滚动位置随面板一起重置 */
+/* Content pane: the only scroll container; scroll resets on category changes. */
 .settings__pane {
   flex: 1;
   min-width: 0;
   overflow: auto;
 }
 
-/* 内容居中，两侧留白对称。
-   之前是左对齐（侧边栏里当时还有一栏设置分类，居中会在两者间空出一块）；
-   分类移到侧边栏后，左对齐就只剩「右边空 96px、左边贴死」的不平衡。
-
-   限宽取 960px：760px 在 1080 宽的窗口里两侧各留 48px，
-   最大化到 2560 时两侧会空出 900px，内容缩成中间一条。
-   960px 兼顾两种窗口 —— 常规窗口里几乎铺满，
-   宽屏下也仍有余量让控件与文字保持可读的距离。 */
+/* Center content with symmetric side margins, capped at 960px for wide windows. */
 .settings__inner {
   max-width: calc(960px * var(--ui-scale));
   margin: 0 auto;
@@ -1402,74 +1250,118 @@ body.side-drag * {
     calc(40px * var(--ui-scale));
 }
 
-/* 面包屑：设置 / 类别。当前层用正文色，父层用灰色 —— 层级靠明度区分，
-   不靠字号，所以两段保持同样大小。 */
-.settings__crumb {
-  display: flex;
-  align-items: center;
-  gap: calc(6px * var(--ui-scale));
-  margin-bottom: calc(18px * var(--ui-scale));
-  font-size: calc(13px * var(--ui-scale));
-  color: var(--muted);
-}
-
-.settings__crumb-sep {
-  opacity: 0.5;
-}
-
-.settings__crumb-cur {
-  color: var(--text);
-  font-weight: 500;
-}
-
-/* 分组之间留出明显间隔，组内的行靠细线分隔 */
+/* Clear gap between groups; rows inside use hairlines. */
 .settings__group {
   margin-top: calc(22px * var(--ui-scale));
 }
 
-/* 第一个分组紧接面包屑，不需要额外上间距 */
+/* First group needs no top margin. */
 .settings__group:first-of-type {
   margin-top: 0;
 }
 
-/* 分组标题：小字、灰色、字距略宽，与正文拉开层级 */
+/* Group heading: small, muted, slightly tracked. */
 .settings__gl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(7px * var(--ui-scale));
   margin: 0 0 calc(7px * var(--ui-scale));
   padding-left: calc(2px * var(--ui-scale));
   font-size: calc(11.5px * var(--ui-scale));
   font-weight: 500;
+  line-height: 1;
   letter-spacing: 0.04em;
   color: var(--muted);
 }
 
-/* 一张卡片装一整组。行之间用相邻选择器画分隔线，
-   第一条不画 —— 否则卡片顶部会多出一道贴边的线。
+.settings__gl-badge {
+  flex: none;
+  align-self: center;
+  height: calc(17px * var(--ui-scale));
+  padding: 0 calc(6px * var(--ui-scale));
+  font-size: calc(10px * var(--ui-scale));
+  letter-spacing: 0.01em;
+}
 
-   这里不能写 overflow: hidden。行本身没有背景（底色在卡片上），
-   圆角不需要靠裁剪维持；而一旦裁剪，行内语言下拉展开的浮层
-   会被整块切掉，只剩第一行露在卡片外面。
-   （浮层是绝对定位的，需要溢出到卡片之外。） */
+/* One card holds a whole group. Adjacent rows get a hairline divider, not the first.
+   Do not use overflow: hidden here because the language dropdown popover extends past the card. */
 .settings__card {
   border-radius: calc(10px * var(--ui-scale));
   background: var(--panel);
   box-shadow: inset 0 0 0 0.5px var(--line);
 }
 
-/* 一行设置：左说明右控件，窄窗口时自动换行 */
+/* Settings row: description left, control right; wraps on narrow windows. */
 .settings__row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: calc(16px * var(--ui-scale)) calc(20px * var(--ui-scale));
   flex-wrap: wrap;
-  /* 用 min-height 而不是固定高度：英文长说明或大字号时会自然长高。
-     两行都垂直居中，换行后控件才不会吊在顶部。 */
+  /* Use min-height so long descriptions or larger font scale grow naturally; both sides stay centered. */
   min-height: calc(56px * var(--ui-scale));
   padding: calc(11px * var(--ui-scale)) calc(14px * var(--ui-scale));
 }
 
 .settings__row + .settings__row {
   border-top: 0.5px solid var(--line-2);
+}
+
+/* Canvas background color picker. */
+.settings__color-control {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  flex: none;
+}
+
+.settings__color-input {
+  width: calc(38px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
+  padding: calc(2px * var(--ui-scale));
+  border: 1px solid var(--line);
+  border-radius: calc(7px * var(--ui-scale));
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.settings__color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.settings__color-input::-webkit-color-swatch {
+  border: none;
+  border-radius: calc(4px * var(--ui-scale));
+}
+
+.settings__color-reset {
+  height: calc(30px * var(--ui-scale));
+  padding: 0 calc(10px * var(--ui-scale));
+  border: 1px solid var(--line);
+  border-radius: calc(7px * var(--ui-scale));
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: calc(12px * var(--ui-scale));
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.settings__color-reset:hover:not(:disabled) {
+  background: var(--pill);
+}
+
+.settings__color-reset:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.settings__color-input:focus-visible,
+.settings__color-reset:focus-visible {
+  outline: calc(2px * var(--ui-scale)) solid var(--accent);
+  outline-offset: calc(1px * var(--ui-scale));
 }
 
 .settings__label {
@@ -1480,10 +1372,41 @@ body.side-drag * {
   flex: 1 1 calc(220px * var(--ui-scale));
 }
 
+.settings__heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(7px * var(--ui-scale));
+  min-width: 0;
+}
+
 .settings__name {
   font-size: calc(13.5px * var(--ui-scale));
   font-weight: 500;
   color: var(--text);
+}
+
+.settings__badge {
+  display: inline-flex;
+  align-items: center;
+  height: calc(18px * var(--ui-scale));
+  padding: 0 calc(7px * var(--ui-scale));
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 0.5px
+    color-mix(in oklab, var(--accent) 24%, transparent);
+  color: var(--accent);
+  font-size: calc(10.5px * var(--ui-scale));
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.dark .settings__badge {
+  background: color-mix(in oklab, var(--accent) 18%, transparent);
+  box-shadow: inset 0 0 0 0.5px
+    color-mix(in oklab, var(--accent) 32%, transparent);
 }
 
 .settings__desc {
@@ -1492,9 +1415,279 @@ body.side-drag * {
   color: var(--muted);
 }
 
-/* 分段控件：几个选项并排，选中项用一块底衬标记。
-   高度 24px、内边距 9px —— 比按钮更小一档，
-   控件是配角，不该和设置项的名字抢注意力。 */
+/* Agent settings groups: light card shadow and hairline border for clear hierarchy. */
+#settings-panel-agent .settings__group {
+  margin-top: calc(24px * var(--ui-scale));
+}
+
+#settings-panel-agent .settings__group:first-of-type {
+  margin-top: 0;
+}
+
+#settings-panel-agent .settings__gl {
+  margin-bottom: calc(8px * var(--ui-scale));
+  padding-left: calc(3px * var(--ui-scale));
+  color: var(--fg-2);
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+#settings-panel-agent .settings__card {
+  border-radius: calc(12px * var(--ui-scale));
+  background: var(--panel);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line),
+    0 1px 2px rgb(0 0 0 / 2.5%),
+    0 4px 14px rgb(0 0 0 / 2%);
+}
+
+.dark #settings-panel-agent .settings__card {
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 8%),
+    0 2px 10px rgb(0 0 0 / 20%);
+}
+
+#settings-panel-agent .settings__row {
+  min-height: calc(60px * var(--ui-scale));
+  padding: calc(12px * var(--ui-scale)) calc(16px * var(--ui-scale));
+}
+
+#settings-panel-agent .settings__agent-add {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: calc(10px * var(--ui-scale)) calc(16px * var(--ui-scale));
+  border-top: 0.5px solid var(--line-2);
+}
+
+#settings-panel-agent .settings__add-agent-soon {
+  padding: calc(2px * var(--ui-scale)) calc(6px * var(--ui-scale));
+  border-radius: 999px;
+  background: rgb(255 255 255 / 20%);
+  color: #fff;
+  font-size: calc(10.5px * var(--ui-scale));
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+/* Local agent list: icon + name + status dot + version; drag handle on the right reorders;
+   the first item is the default agent on every startup. */
+.settings__agent-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings__agent-row {
+  display: flex;
+  align-items: center;
+  gap: calc(13px * var(--ui-scale));
+  min-height: calc(68px * var(--ui-scale));
+  padding: calc(12px * var(--ui-scale)) calc(16px * var(--ui-scale))
+    calc(12px * var(--ui-scale)) calc(2px * var(--ui-scale));
+  border-radius: calc(10px * var(--ui-scale));
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.12s ease;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings__agent-row {
+    transition: none;
+  }
+}
+
+.settings__agent-row--placeholder {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.settings__agent-row--placeholder + .settings__agent-row {
+  border-top-color: transparent;
+}
+
+/* Dragged agent row: floating card above the list following the pointer. */
+.settings__agent-drag-ghost {
+  position: fixed;
+  z-index: 100;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: calc(13px * var(--ui-scale));
+  min-height: calc(68px * var(--ui-scale));
+  padding: calc(12px * var(--ui-scale)) calc(16px * var(--ui-scale))
+    calc(12px * var(--ui-scale)) calc(2px * var(--ui-scale));
+  border-radius: calc(12px * var(--ui-scale));
+  background: var(--panel);
+  box-shadow:
+    inset 0 0 0 0.5px var(--line),
+    0 10px 28px rgb(0 0 0 / 14%),
+    0 2px 6px rgb(0 0 0 / 6%);
+  transform: scale(1.012);
+  transform-origin: center;
+  pointer-events: none;
+  will-change: top;
+}
+
+.settings__agent-drag-ghost .settings__agent-handle {
+  opacity: 1;
+  pointer-events: none;
+  cursor: grabbing;
+}
+
+.dark .settings__agent-drag-ghost {
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 10%),
+    0 12px 32px rgb(0 0 0 / 45%);
+}
+
+.settings__agent-drag-ghost .settings__agent-handle {
+  cursor: grabbing;
+}
+
+.settings__agent-row + .settings__agent-row {
+  border-top: 0.5px solid var(--line-2);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.settings__agent-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: calc(18px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  margin-right: calc(-7px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-radius: calc(8px * var(--ui-scale));
+  background: transparent;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.14s ease,
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.settings__agent-row:hover .settings__agent-handle,
+.settings__agent-row:focus-within .settings__agent-handle {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.settings__agent-handle:hover {
+  background: color-mix(in oklab, var(--text) 6%, transparent);
+  color: var(--text);
+}
+
+.settings__agent-handle:focus-visible {
+  outline: calc(2px * var(--ui-scale)) solid var(--accent);
+  outline-offset: calc(1px * var(--ui-scale));
+}
+
+.settings__agent-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(7px * var(--ui-scale));
+  min-width: 0;
+}
+
+.settings__agent-primary {
+  display: inline-flex;
+  align-items: center;
+  height: calc(17px * var(--ui-scale));
+  padding: 0 calc(6px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  background: color-mix(in oklab, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: calc(10.5px * var(--ui-scale));
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.settings__agent-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: calc(38px * var(--ui-scale));
+  height: calc(38px * var(--ui-scale));
+  border-radius: calc(10px * var(--ui-scale));
+  background: color-mix(in oklab, var(--text) 4%, transparent);
+  box-shadow: inset 0 0 0 0.5px var(--line-2);
+  color: var(--text);
+}
+
+.settings__agent-logo svg {
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+}
+
+.settings__agent-info {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--ui-scale));
+  min-width: 0;
+  flex: 1;
+}
+
+.settings__agent-name {
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+  color: var(--text);
+}
+
+.settings__agent-status {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--ui-scale));
+  min-width: 0;
+  color: var(--muted);
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings__agent-dot {
+  flex: none;
+  width: calc(6px * var(--ui-scale));
+  height: calc(6px * var(--ui-scale));
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 calc(2.5px * var(--ui-scale)) color-mix(in oklab, #22c55e 15%, transparent);
+}
+
+.settings__agent-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings__agent-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(68px * var(--ui-scale));
+  padding: calc(18px * var(--ui-scale)) calc(16px * var(--ui-scale));
+  color: var(--muted);
+  font-size: calc(12.5px * var(--ui-scale));
+  text-align: center;
+}
+
+/* Segmented control: compact options side by side with a selected backdrop. */
 .settings__seg {
   display: inline-flex;
   flex: none;
@@ -1526,7 +1719,7 @@ body.side-drag * {
   color: var(--text);
 }
 
-/* 选中：白色底衬 + 细描边，靠表面反差而不是加粗 */
+/* Selected: white surface + hairline border. */
 .settings__seg-btn.on {
   background: var(--panel);
   color: var(--text);
@@ -1534,21 +1727,135 @@ body.side-drag * {
   box-shadow: inset 0 0 0 0.5px var(--line), 0 1px 2px rgb(0 0 0 / 0.05);
 }
 
-/* 深色下底衬不能是纯白，用比面板亮一档的灰 */
+/* In dark mode use a raised gray instead of pure white. */
 .dark .settings__seg-btn.on {
   background: #35353a;
   box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.1);
 }
 
-/* 键盘可达性：只给键盘焦点画圈，鼠标点击不画 */
+/* Keyboard accessibility: outline only for keyboard focus, not mouse clicks. */
 .settings__seg-btn:focus-visible {
   outline: calc(2px * var(--ui-scale)) solid var(--accent);
   outline-offset: calc(1px * var(--ui-scale));
 }
 
-/* 分组的脚注。上边距收得比分组间距（22px）小，
-   让它明显依附于上方的卡片，而不是浮在两个分组之间 ——
-   否则读起来像是下一个分组的说明。 */
+/* Horizontal toolbar anchor picker: each cell is a mini canvas with the
+   toolbar pill docked at that edge. */
+.settings__pos-grid {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: calc(4px * var(--ui-scale));
+  flex: none;
+  width: max-content;
+  min-width: calc(152px * var(--ui-scale));
+  padding: calc(2px * var(--ui-scale));
+  border-radius: calc(7px * var(--ui-scale));
+  background: var(--pill);
+}
+
+.settings__pos-btn {
+  position: relative;
+  display: block;
+  flex: none;
+  width: calc(34px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  padding: 0;
+  border: none;
+  border-radius: calc(5px * var(--ui-scale));
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.settings__pos-btn::before {
+  content: '';
+  position: absolute;
+  inset: calc(4px * var(--ui-scale));
+  border: 1px solid color-mix(in oklab, currentColor 40%, transparent);
+  border-radius: calc(3px * var(--ui-scale));
+}
+
+.settings__pos-bar {
+  position: absolute;
+  width: calc(11px * var(--ui-scale));
+  height: calc(3px * var(--ui-scale));
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.settings__pos-btn[data-pos='top-left'] .settings__pos-bar {
+  top: calc(6px * var(--ui-scale));
+  left: calc(6px * var(--ui-scale));
+}
+
+.settings__pos-btn[data-pos='top'] .settings__pos-bar {
+  top: calc(6px * var(--ui-scale));
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.settings__pos-btn[data-pos='top-right'] .settings__pos-bar {
+  top: calc(6px * var(--ui-scale));
+  right: calc(6px * var(--ui-scale));
+}
+
+/* Side docks stack the pill vertically, so mirror that in the mini canvas. */
+.settings__pos-btn[data-pos='left'] .settings__pos-bar {
+  top: 50%;
+  left: calc(6px * var(--ui-scale));
+  width: calc(3px * var(--ui-scale));
+  height: calc(11px * var(--ui-scale));
+  transform: translateY(-50%);
+}
+
+.settings__pos-btn[data-pos='right'] .settings__pos-bar {
+  top: 50%;
+  right: calc(6px * var(--ui-scale));
+  width: calc(3px * var(--ui-scale));
+  height: calc(11px * var(--ui-scale));
+  transform: translateY(-50%);
+}
+
+.settings__pos-btn[data-pos='bottom-left'] .settings__pos-bar {
+  bottom: calc(6px * var(--ui-scale));
+  left: calc(6px * var(--ui-scale));
+}
+
+.settings__pos-btn[data-pos='bottom'] .settings__pos-bar {
+  bottom: calc(6px * var(--ui-scale));
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.settings__pos-btn[data-pos='bottom-right'] .settings__pos-bar {
+  bottom: calc(6px * var(--ui-scale));
+  right: calc(6px * var(--ui-scale));
+}
+
+.settings__pos-btn:hover:not(.on) {
+  color: var(--text);
+}
+
+.settings__pos-btn.on {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: inset 0 0 0 0.5px var(--line), 0 1px 2px rgb(0 0 0 / 0.05);
+}
+
+.dark .settings__pos-btn.on {
+  background: #35353a;
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.1);
+}
+
+.settings__pos-btn:focus-visible {
+  outline: calc(2px * var(--ui-scale)) solid var(--accent);
+  outline-offset: calc(1px * var(--ui-scale));
+}
+
+/* Group footnote sits close to its card so it reads as belonging to the group above. */
 .settings__foot {
   margin: calc(9px * var(--ui-scale)) 0 0;
   padding-left: calc(2px * var(--ui-scale));
@@ -1557,14 +1864,12 @@ body.side-drag * {
   color: var(--muted);
 }
 
-/* 脚注之后的下一组要多留一点：脚注已经贴住了上一张卡片，
-   如果下一组还是 22px，脚注就会挤在两块之间，归属变得模糊。 */
+/* Leave extra room after a footnote so the next group does not merge into it. */
 .settings__foot + .settings__group {
   margin-top: calc(26px * var(--ui-scale));
 }
 
-/* 尚未接入的项：用弱化的胶囊标签占位，而不是禁用控件。
-   禁用控件会让用户以为是坏了，标签直接说明「还没做」。 */
+/* Not-yet-wired setting: show a muted "coming soon" pill instead of a disabled control. */
 .settings__pending {
   flex: none;
   padding: calc(3px * var(--ui-scale)) calc(9px * var(--ui-scale));
@@ -1575,8 +1880,7 @@ body.side-drag * {
   white-space: nowrap;
 }
 
-/* 只读的值（版本号、运行时、平台）。
-   用等宽数字：版本号里 0/1/8 宽度不同会让多行值对不齐。 */
+/* Read-only values (version, runtime, platform) use tabular numerals. */
 .settings__value {
   flex: none;
   color: var(--muted);
@@ -1585,35 +1889,339 @@ body.side-drag * {
   overflow-wrap: anywhere;
 }
 
-/* 路径值：等宽字体 + 单行省略。
-   路径通常很长，折行会把一行设置撑成三四行，
-   而用户只需要确认「是这个目录」。 */
+/* Version row: value on the left, update button appended on the right when available. */
+.settings__about-hero {
+  min-height: calc(84px * var(--ui-scale));
+  padding: calc(14px * var(--ui-scale)) calc(18px * var(--ui-scale));
+  gap: calc(16px * var(--ui-scale));
+  flex-wrap: nowrap;
+}
+
+.settings__about-brand {
+  display: flex;
+  align-items: center;
+  gap: calc(14px * var(--ui-scale));
+  min-width: 0;
+  flex: 1;
+}
+
+.settings__about-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: calc(46px * var(--ui-scale));
+  height: calc(46px * var(--ui-scale));
+  color: var(--text);
+}
+
+.settings__about-logo svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.settings__about-name {
+  font-size: calc(18px * var(--ui-scale));
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.settings__about-name-suffix {
+  margin-left: 0.32em;
+  font-weight: 400;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.settings__about-hero:hover .settings__about-name-suffix,
+.settings__about-name:hover .settings__about-name-suffix,
+.settings__about-hero:focus-within .settings__about-name-suffix,
+.settings__about-name:focus-visible .settings__about-name-suffix,
+.settings__about-name-suffix[data-reveal] {
+  opacity: 1;
+}
+
+/* Copyright footnote outside and below the app-info card. */
+.settings__about-copyright {
+  font-size: calc(10px * var(--ui-scale));
+  line-height: 1.45;
+  opacity: 0.72;
+}
+
+.settings__about-version {
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: 1.4;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings__about-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: calc(8px * var(--ui-scale));
+  flex: none;
+}
+
+.settings__about-actions .settings__update-btn {
+  height: calc(30px * var(--ui-scale));
+  padding: 0 calc(12px * var(--ui-scale));
+  border-radius: calc(8px * var(--ui-scale));
+  font-size: calc(12.5px * var(--ui-scale));
+}
+.settings__row-btn {
+  height: calc(30px * var(--ui-scale));
+  padding: 0 calc(12px * var(--ui-scale));
+  font-size: calc(12.5px * var(--ui-scale));
+}
+.settings__social-group {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--ui-scale));
+}
+.settings__social-group .settings__row-icon-btn {
+  width: calc(34px * var(--ui-scale));
+  padding: 0;
+}
+.settings__row-icon {
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  flex: none;
+  display: block;
+}
+/* Open-source license dialog: title/subtitle, tab strip, scrollable monospace text,
+   GitHub link and close button at the bottom. */
+.settings__license-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: calc(14px * var(--ui-scale));
+  width: min(calc(720px * var(--ui-scale)), calc(100vw - 48px));
+  max-width: none;
+  max-height: calc(100vh - 48px);
+  padding: calc(20px * var(--ui-scale)) calc(22px * var(--ui-scale))
+    calc(16px * var(--ui-scale));
+  border: 1px solid var(--line);
+  border-radius: calc(16px * var(--ui-scale));
+  background: var(--panel);
+  color: var(--text);
+  box-shadow:
+    0 18px 60px rgb(0 0 0 / 18%),
+    0 2px 8px rgb(0 0 0 / 6%);
+}
+.dark .settings__license-dialog {
+  border-color: rgb(255 255 255 / 10%);
+  box-shadow:
+    0 18px 60px rgb(0 0 0 / 55%),
+    0 2px 8px rgb(0 0 0 / 35%);
+}
+.settings__license-header {
+  flex: none;
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: calc(16px * var(--ui-scale));
+}
+.settings__license-heading {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--ui-scale));
+  min-width: 0;
+}
+.settings__license-title {
+  margin: 0;
+  color: var(--text);
+  font-size: calc(17px * var(--ui-scale));
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+.settings__license-subtitle {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: 1.5;
+}
+.settings__license-close-x {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(30px * var(--ui-scale));
+  height: calc(30px * var(--ui-scale));
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: calc(8px * var(--ui-scale));
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+.settings__license-close-x:hover {
+  background: var(--pill);
+  color: var(--text);
+}
+.settings__license-close-x:focus-visible,
+.settings__license-tab:focus-visible,
+.settings__license-link:focus-visible,
+.settings__license-body:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 calc(2px * var(--ui-scale))
+    color-mix(in oklab, var(--accent) 45%, transparent);
+}
+.settings__license-tabs {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: calc(2px * var(--ui-scale));
+  padding: calc(3px * var(--ui-scale));
+  border-radius: calc(11px * var(--ui-scale));
+  background: var(--pill);
+}
+.settings__license-tab {
+  appearance: none;
+  padding: calc(6px * var(--ui-scale)) calc(12px * var(--ui-scale));
+  border: 0;
+  border-radius: calc(8px * var(--ui-scale));
+  background: transparent;
+  color: var(--fg-2);
+  font-family: inherit;
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+.settings__license-tab:hover {
+  color: var(--text);
+}
+.settings__license-tab[aria-selected='true'] {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 1px 2px rgb(0 0 0 / 6%);
+}
+.settings__license-body {
+  position: relative;
+  flex: 0 0 auto;
+  height: min(calc(420px * var(--ui-scale)), 45vh);
+  min-height: calc(220px * var(--ui-scale));
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: calc(12px * var(--ui-scale));
+  background: color-mix(in oklab, var(--bg) 72%, var(--panel));
+}
+.dark .settings__license-body {
+  background: color-mix(in oklab, var(--bg) 58%, var(--panel));
+}
+.settings__license-text {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: calc(16px * var(--ui-scale)) calc(18px * var(--ui-scale));
+  overflow: auto;
+  color: var(--text);
+  font-family:
+    ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.68;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--muted) 45%, transparent) transparent;
+}
+.settings__license-text::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.settings__license-text::-webkit-scrollbar-track {
+  background: transparent;
+}
+.settings__license-text::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: rgb(0 0 0 / 16%);
+}
+.dark .settings__license-text::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 16%);
+}
+.settings__license-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(12px * var(--ui-scale));
+}
+.settings__license-link {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(7px * var(--ui-scale));
+  padding: calc(6px * var(--ui-scale)) calc(4px * var(--ui-scale));
+  border: 0;
+  border-radius: calc(6px * var(--ui-scale));
+  background: transparent;
+  color: var(--fg-2);
+  font-family: inherit;
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+.settings__license-link:hover {
+  background: var(--pill);
+  color: var(--text);
+}
+.settings__license-link-icon {
+  flex: none;
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+}
+.settings__license-footer .settings__license-close {
+  min-width: calc(72px * var(--ui-scale));
+  height: calc(34px * var(--ui-scale));
+  padding: 0 calc(18px * var(--ui-scale));
+  border-radius: calc(8px * var(--ui-scale));
+  font-size: calc(12.5px * var(--ui-scale));
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings__license-close-x,
+  .settings__license-tab,
+  .settings__license-link {
+    transition: none;
+  }
+}
+
+/* Path value: monospace with single-line ellipsis so long paths do not wrap the row. */
 .settings__value--path {
-  max-width: 340px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: calc(11.5px * var(--ui-scale));
+  max-width: 360px;
+  color: var(--fg-2);
+  font-family: inherit;
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: 500;
+  letter-spacing: 0.005em;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* 设置里的文本输入框，视觉上和分段按钮同一层级。 */
-.settings__input {
-  flex: none;
-  width: 240px;
-  max-width: 100%;
-  padding: 5px 8px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  font-size: calc(12.5px * var(--ui-scale));
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-.settings__input:focus {
-  outline: none;
-  border-color: var(--accent);
 }
 
 .settings__error {
@@ -1623,8 +2231,7 @@ body.side-drag * {
   overflow-wrap: anywhere;
 }
 
-/* 代码示例：等宽、可折行、浅底。
-   不折行会让 curl 命令把整行撑破，而那正是最需要看清的部分。 */
+/* Code sample: monospace, wraps, subtle background. */
 .settings__code {
   flex: 1 1 320px;
   min-width: 0;
@@ -1640,37 +2247,81 @@ body.side-drag * {
   overflow-wrap: anywhere;
 }
 
-/* 快捷键：几个 kbd 并排，等宽字体 + 细描边模拟键帽 */
-.settings__keys {
-  display: inline-flex;
+/* Browser settings (Chrome cookie import) */
+.settings__browser-profile {
+  display: flex;
   align-items: center;
-  flex: none;
-  gap: calc(4px * var(--ui-scale));
+  justify-content: flex-end;
+  min-width: 200px;
+  max-width: 320px;
 }
 
-.settings__kbd {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: calc(24px * var(--ui-scale));
-  height: calc(24px * var(--ui-scale));
-  padding: 0 calc(6px * var(--ui-scale));
-  border-radius: calc(5px * var(--ui-scale));
-  background: var(--panel);
-  box-shadow: inset 0 0 0 0.5px var(--line), 0 1px 0 var(--line);
-  color: var(--text);
-  font-family: inherit;
-  font-size: calc(11.5px * var(--ui-scale));
-  font-variant-numeric: tabular-nums;
-}
-
-/* 深色下键帽底衬要比面板亮一档，否则和背景糊在一起 */
-.dark .settings__kbd {
-  background: #35353a;
-  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.1), 0 1px 0 rgb(0 0 0 / 0.4);
-}
-
-.settings__kbd-sep {
+.settings__browser-profile .settings__desc {
+  max-width: 280px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.45;
   color: var(--muted);
+  text-align: right;
+}
+
+.settings__row-footer {
+  display: flex;
+  align-items: center;
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+.settings__row-footer .settings__browser-info {
   font-size: calc(11px * var(--ui-scale));
+}
+
+.settings__browser-info {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--ui-scale));
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.45;
+  cursor: default;
+  outline: none;
+}
+
+.settings__browser-info:hover,
+.settings__browser-info:focus-visible {
+  color: var(--text);
+}
+
+.settings__browser-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: calc(8px * var(--ui-scale));
+}
+
+.settings__browser-message {
+  margin: 0 0 calc(14px * var(--ui-scale));
+  padding: calc(10px * var(--ui-scale)) calc(14px * var(--ui-scale));
+  border-radius: calc(10px * var(--ui-scale));
+  background: var(--panel);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  color: var(--text);
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: 1.5;
+}
+
+.settings__browser-message--error {
+  color: #dc2626;
+  background: color-mix(in oklab, #dc2626 6%, var(--panel));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, #dc2626 30%, transparent);
+}
+
+.settings__browser-warning {
+  margin-top: calc(6px * var(--ui-scale));
+  color: #b45309;
+  font-size: calc(12px * var(--ui-scale));
+}
+
+.dark .settings__browser-warning {
+  color: #fbbf24;
 }

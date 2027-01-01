@@ -206,7 +206,7 @@ const COPY = {
       chat: "会话内容",
       summary: "摘要",
     } as Record<ContextKind, string>,
-    /* narrow tiles cannot hold "系统提示词"; the category alone still says
+    /* narrow tiles cannot hold "System prompt"; the category alone still says
        something, and the hover title carries the full name */
     kindsShort: {
       system: "系统",
@@ -1061,10 +1061,10 @@ export function ContextMap({
                which is a legitimate state — point at it for the numbers */
             const showLabel = t.box.w >= 34 && t.box.h >= 20;
             const showMeta = t.box.w >= 60 && t.box.h >= 40;
-            /* a 34px column cannot hold "系统提示词", and a category of one has
+            /* a 34px column cannot hold "System prompt", and a category of one has
                no item name worth keeping — so it falls back to the category
                name. A tile *inside* a category keeps its own name and ellipses
-               instead: "第 3 轮…" says more than "会话". */
+               instead: "Turn 3…" says more than "Conversation". */
             const label =
               t.box.w >= 52 || !t.solo ? t.label : t.kind === "free" ? copy.free : copy.kindsShort[t.kind];
             const meta =

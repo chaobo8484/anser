@@ -1,0 +1,153 @@
+/* Shared UI styles that used to live inside crew.css but are still used by
+   the Canvas and Chat/attachment UI. Crew-specific styles remain in crew.css
+   for the preserved Crew source, without being loaded into the app shell. */
+
+/* Zoom controls copied from compose's SemanticZoom (.sz-zoom / .sz-icon-btn / .sz-readout). */
+.sz-zoom {
+  --sz-surface: #ffffff;
+  --sz-surface-muted: #f5f5f7;
+  --sz-fg: #131316;
+  --sz-text-secondary: #55555f;
+  --sz-border: #e7e7eb;
+  --sz-accent: #2f6fe8;
+  --sz-shadow-resting: 0 1px 2px rgb(16 24 40 / 0.06);
+  --sz-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --sz-duration-fast: 140ms;
+
+  position: absolute;
+  left: 12px;
+  right: auto;
+  bottom: 12px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--sz-border);
+  border-radius: 10px;
+  background: var(--sz-surface);
+  box-shadow: var(--sz-shadow-resting);
+  cursor: default;
+}
+.dark .sz-zoom {
+  --sz-surface: #141416;
+  --sz-surface-muted: #1b1b1e;
+  --sz-fg: #ededf0;
+  --sz-text-secondary: #b4b4bc;
+  --sz-border: #27272c;
+  --sz-accent: #3b7bf0;
+  --sz-shadow-resting: 0 1px 2px rgb(0 0 0 / 0.35);
+}
+.sz-zoom .sz-icon-btn,
+.sz-zoom .sz-readout {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    color var(--sz-duration-fast) var(--sz-ease-standard),
+    background-color var(--sz-duration-fast) var(--sz-ease-standard),
+    opacity var(--sz-duration-fast) var(--sz-ease-standard);
+}
+.sz-zoom .sz-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--sz-text-secondary);
+}
+.sz-zoom .sz-readout {
+  min-width: 46px;
+  height: 28px;
+  color: var(--sz-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  text-align: center;
+}
+.sz-zoom .sz-icon-btn:hover:not(:disabled),
+.sz-zoom .sz-readout:hover {
+  color: var(--sz-fg);
+  background: var(--sz-surface-muted);
+}
+.sz-zoom .sz-icon-btn.is-active {
+  background: color-mix(in oklab, var(--sz-accent) 12%, transparent);
+  color: var(--sz-accent);
+}
+.sz-zoom .sz-icon-btn.is-active:hover {
+  background: color-mix(in oklab, var(--sz-accent) 18%, transparent);
+  color: var(--sz-accent);
+}
+.sz-zoom .sz-icon-btn:active,
+.sz-zoom .sz-readout:active {
+  background: var(--sz-surface-muted);
+  color: var(--sz-fg);
+}
+.sz-zoom .sz-icon-btn:focus-visible,
+.sz-zoom .sz-readout:focus-visible {
+  outline: 2px solid var(--sz-accent);
+  outline-offset: 0;
+}
+
+/* Avatar used by assistant-ui attachment tiles. */
+.ui-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: 50%;
+  overflow: visible;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+
+.ui-avatar__pattern {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  overflow: hidden;
+}
+
+.ui-avatar__initial {
+  position: relative;
+  text-shadow: 0 0 1px rgb(255 255 255 / 0.6);
+}
+
+.ui-avatar__ring {
+  position: absolute;
+  inset: 0;
+  animation: ui-avatar-spin 1.6s linear infinite;
+}
+
+.ui-avatar__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ui-avatar__fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 11px;
+}
+
+@keyframes ui-avatar-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-avatar__ring {
+    animation: none;
+  }
+}

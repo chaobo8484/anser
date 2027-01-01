@@ -1,5 +1,4 @@
-/* affectui.com free component — MIT license.
-   Installed from the official shadcn registry: https://www.affectui.com/r/card.json */
+/* affectui.com component (MIT license). https://www.affectui.com/r/card.json */
 "use client";
 
 import { Children, isValidElement, type ComponentPropsWithRef, type ElementType, type ReactNode } from "react";

@@ -3,8 +3,8 @@
 /* Self-contained box model. This stylesheet ships without Tailwind, so the one
    rule every component here silently depended on — `* { box-sizing: border-box }`
    from Tailwind's preflight — is declared here instead, scoped to the crew's own
-   roots. Without it a padded box with an inline width (the details panel is
-   sized to the card's width minus 4) renders wider than the box it belongs to. */
+   roots. Without it a padded box with an inline width (the details panel matches
+   the card's width) renders wider than the box it belongs to. */
 .usr-crew,
 .usr-crew *,
 .usr-crew *::before,
@@ -16,7 +16,7 @@
   box-sizing: border-box;
 }
 
-/* active agents shimmer their activity line — the affectui recipe: a 3-stop
+/* active agents shimmer their activity line — a 3-stop
    ink gradient clipped to the text glyphs, bright band at 50% of a 260%-wide
    background that slides right→left (background-position only, no layout) */
 .crew-act[data-live] {
@@ -64,23 +64,17 @@
   }
 }
 
-/* details dialog opens: drop into place from 4px up, or rise when flipped above the card */
+/* details dialog opens: drops downward from the card's bottom edge */
 @keyframes crew-pop {
   from {
     opacity: 0;
     transform: translateY(-4px) scale(0.98);
   }
 }
-@keyframes crew-pop-up {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.98);
-  }
-}
 
 /* ------------------------------------------------------------------ */
-/* connector routes — archify's line language: one orthogonal polyline */
-/* per connection, 12px rounded corners, a 24px transparent hit rail   */
+/* connector routes: one orthogonal polyline per connection, 12px rounded
+   corners, a 24px transparent hit rail */
 /* ------------------------------------------------------------------ */
 .crew-routes {
   position: absolute;
@@ -410,7 +404,7 @@
   top: 0;
   bottom: 0;
   border-radius: inherit;
-  background: rgb(var(--ctx-ghost, 1 144 254) / 0.45);
+  background: rgb(var(--ctx-ghost, 36 121 255) / 0.45);
   pointer-events: none;
   animation: crew-ctx-ghost 800ms ease-out both;
 }
@@ -476,14 +470,9 @@
   white-space: nowrap;
 }
 .crew-dialog {
-  /* the panel grows from the edge it hangs off (top edge when below the
-     card, bottom edge when flipped up) - modals-center does not apply here */
+  /* the panel grows downward from the card's bottom edge */
   transform-origin: top;
   animation: crew-pop 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-.crew-dialog[data-up] {
-  transform-origin: bottom;
-  animation-name: crew-pop-up;
 }
 /* touch screens get taller panel controls */
 @media (hover: none) and (pointer: coarse) {
@@ -497,12 +486,17 @@
 /* one line, always: a wrapped activity string would change the card's height,
    and every card in a row is supposed to be the same height */
 .crew-act-row {
+  /* The card title button's ::after covers the whole card as a click target; the activity row raises itself one layer,
+     so hovering it is handled by the tooltip trigger while clicking it still opens the details panel. */
+  position: relative;
+  z-index: 1;
   height: 16px;
   overflow: hidden;
   border-radius: 4px;
   font-size: 12px;
   line-height: 16px;
   color: var(--ui-crd-muted);
+  cursor: pointer;
 }
 .crew-act {
   display: block;
@@ -605,6 +599,17 @@
   background: #2a2a2e;
   color: #a1a1a6;
 }
+/* Panel chips have no border by default; only a chip that is currently running (data-active) gets a blue border. */
+.crew-panel__chips .crew-chip,
+.dark .crew-panel__chips .crew-chip {
+  box-shadow: none;
+}
+.crew-panel__chips .crew-chip[data-active] {
+  box-shadow: inset 0 0 0 1px rgb(36 121 255 / 0.65);
+}
+.dark .crew-panel__chips .crew-chip[data-active] {
+  box-shadow: inset 0 0 0 1px rgb(96 165 250 / 0.75);
+}
 .crew-chip__glyph {
   display: flex;
   flex: none;
@@ -624,14 +629,21 @@
   border-radius: 0;
   background: none;
 }
+.crew-chip__anser-mark {
+  width: 13px;
+  height: 13px;
+}
+.crew-tile__anser-mark {
+  width: 11px;
+  height: 11px;
+}
 /* the letter fallback for a model with no known brand */
 .crew-chip__glyph--letter {
   background: #e4e4e6;
 }
 .dark .crew-chip__glyph {
   color: #c2c2c8;
-}
-.dark .crew-chip__glyph--letter {
+}.dark .crew-chip__glyph--letter {
   background: #3d3d43;
 }
 /* tool marks are already glyphs (eslint/shell letters) — no tile behind them */
@@ -653,6 +665,53 @@
   white-space: nowrap;
 }
 
+/* ---- Floating details for the model chip --------------------------------
+   The details live in ArcTooltip's portal as a direct child of body, so a
+   descendant selector such as .crew-panel .crew-model-tip cannot be used. */
+.crew-model-tip {
+  display: flex;
+  min-width: 180px;
+  max-width: 300px;
+  flex-direction: column;
+  gap: 6px;
+}
+.crew-model-tip__name {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+.crew-model-tip__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+}
+.crew-model-tip__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
+}
+.crew-model-tip__row dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.crew-model-tip__row dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+.crew-model-tip__id {
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.4;
+  word-break: break-all;
+}
+
 /* ---- the call in flight ------------------------------------------------
    A chip row that never changes is a configuration list; the same row with one
    chip marked is a report of what the agent is doing. The marked chip gets the
@@ -666,11 +725,11 @@
 }
 .crew-chip[data-active] {
   color: var(--ui-crd-ink, #171717);
-  box-shadow: inset 0 0 0 1px rgb(1 144 254 / 0.45);
+  box-shadow: inset 0 0 0 1px rgb(36 121 255 / 0.45);
 }
 .dark .crew-chip[data-active] {
   color: #ededed;
-  box-shadow: inset 0 0 0 1px rgb(1 144 254 / 0.55);
+  box-shadow: inset 0 0 0 1px rgb(36 121 255 / 0.55);
 }
 /* The ring alone marks the call in flight — on the chip and on the tray tile
    alike. The mark used to breathe too, which read as a flickering logo rather
@@ -731,7 +790,7 @@
 }
 .crew-tile[data-active] {
   box-shadow:
-    0 0 0 1px rgb(1 144 254 / 0.6),
+    0 0 0 1px rgb(36 121 255 / 0.6),
     0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
@@ -749,8 +808,62 @@
    surface from that number. `max-width: 100%` keeps a long project name
    from pushing the header wider than its column. */
 .crew-switch {
+  /* Cap the trigger below the 244px panel so a very long crew/project name
+     is ellipsized in the header instead of squeezing the run controls. */
+  --ms-trigger-max: 15rem;
+  display: flex;
+  align-items: center;
   max-width: 100%;
   min-width: 0;
+}
+
+/* Run history selector uses the same MorphSelect treatment as the project switcher;
+   each option carries a colored status dot before the label instead of status text. */
+.crew-run-switch {
+  --ms-trigger-max: 12rem;
+}
+.crew-run-switch [class*='_layer_'],
+.crew-run-switch [class*='_optionValue_'],
+.crew-run-switch [class*='_trigger_'] {
+  align-items: center;
+  gap: 5px;
+}
+.crew-run-switch [class*='_icon_'] {
+  align-self: center;
+  width: 10px;
+  line-height: 0;
+}
+.crew-run-switch [class*='_valueText_'] {
+  line-height: 1;
+}
+.crew-run-dot {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--muted);
+  opacity: 0.55;
+}
+.crew-run-dot[data-status='done'] {
+  background: #16a34a;
+  opacity: 1;
+}
+.dark .crew-run-dot[data-status='done'] {
+  background: #22c55e;
+}
+.crew-run-dot[data-status='failed'] {
+  background: #ef4444;
+  opacity: 1;
+}
+.crew-run-dot[data-status='active'] {
+  background: var(--accent, #2479ff);
+  opacity: 1;
+}
+.crew-run-dot[data-status='waiting'],
+.crew-run-dot[data-status='needs_review'],
+.crew-run-dot[data-status='paused'] {
+  background: #f59e0b;
+  opacity: 1;
 }
 
 /* The trigger reads as the crew's title, so the type is the card-title
@@ -768,16 +881,31 @@
   letter-spacing: -0.006em;
 }
 
-/* The label keeps its natural width. The component's hidden measure copy and
-   the real label can differ by a pixel, and `text-overflow: ellipsis` treats
-   that pixel as an overflow — "web-shop" rendered as "web-sh…" while 60px of
-   pill sat empty to its right. `max-content` removes the squeeze; the pill's
-   own `max-width: 100%` still stops a long name from widening the header. */
+/* The label keeps the component's own ellipsis behaviour: `min-width: 0`
+   lets it shrink inside the measured width (usually a pixel wider than the
+   text, so short names never ellipsize), and a name longer than the trigger
+   cap truncates cleanly instead of running under the chevron. The old
+   `min-width: max-content` here also hit the dropdown's option labels —
+   every long option widened its `.group` past the panel and knocked the
+   trailing controls out of view. */
 .crew-switch [class*='_valueText_'] {
-  min-width: max-content;
-  overflow: visible;
-  text-overflow: clip;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Keep the list's group inside the panel even when a Crew goal is a long
+   unbroken sentence: the row clips and truncates instead of widening the
+   track and pushing the delete / check controls out of view. */
+.crew-switch [class*='_group_'] {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.crew-switch [class*='_option_'] {
+  overflow: hidden;
 }
 
 /* The chevron is the component's own, already rotating on open; only its
@@ -995,8 +1123,8 @@
    `title` attribute, so the part that does not fit is still one hover away.
 
    A failure is the one note that earns a second line. `npm run build: TS2322
-   —— 类型 number 无法赋值给类型 Side` is not a headline: truncating it to
-   "...类..." hides the actual cause, and the card has the room — the body's
+   — Type 'number' is not assignable to type 'Side'` is not a headline: truncating it to
+   `...type...` hides the actual cause, and the card has the room — the body's
    content ends at 87px and the plate starts at 128px. The clamp keeps it from
    turning into a log: two lines, then an ellipsis. */
 .crew-handoff--error .crew-note__text {
@@ -1150,10 +1278,10 @@
 /* gap between the rows of its grid.                                  */
 /* ------------------------------------------------------------------ */
 .crew-panel {
-  /* the width is set inline to the card's width minus 4, so the 12px padding
+  /* the width is set inline to match the card's width, so the 12px padding
      has to sit inside it (see the self-contained box model at the top) */
   display: grid;
-  gap: 8px;
+  gap: 0;
   padding: 12px;
   border-radius: 12px;
   background: #fff;
@@ -1231,14 +1359,12 @@
   height: 12px;
 }
 .crew-panel__task {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow: hidden;
+  display: block;
+  max-width: 100%;
   margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
   color: #6b6b6b;
-  overflow-wrap: anywhere;
 }
 .dark .crew-panel__task {
   color: #a1a1a6;
@@ -1272,6 +1398,43 @@
   padding: 6px 8px;
   border-radius: 8px;
   background: #fff1e0;
+}
+
+/* When panel state switches from "needs your action / failed" back to normal, let the notice plate collapse smoothly instead of vanishing instantly. */
+.crew-panel__collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  margin-top: 0;
+  transition:
+    grid-template-rows 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease,
+    margin-top 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.crew-panel > .crew-panel__collapse {
+  margin-top: 0;
+}
+.crew-panel > .crew-panel__collapse[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+  margin-top: 8px;
+}
+.crew-panel__collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+  transform: translateY(-6px);
+  transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.crew-panel__collapse[data-open] .crew-panel__collapse-inner {
+  transform: translateY(0);
+}
+@media (prefers-reduced-motion: reduce) {
+  .crew-panel__collapse,
+  .crew-panel__collapse-inner {
+    transition: none;
+  }
 }
 .dark .crew-panel__ask {
   background: #332715;
@@ -1323,13 +1486,20 @@
 }
 .crew-panel__stat {
   display: grid;
+  /* Each column takes the wider of label / value (never exceeding the current column width),
+     and both children are centred in the track so the label sits centred above the middle of the value. */
+  grid-template-columns: fit-content(100%);
+  justify-content: start;
+  justify-items: center;
   gap: 1px;
   min-width: 0;
 }
 .crew-panel__stat-label {
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: center;
   font-size: 11px;
   line-height: 14px;
   color: #8a8a8a;
@@ -1338,9 +1508,11 @@
   color: #8b8b92;
 }
 .crew-panel__stat-value {
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: center;
   font-weight: 600;
   line-height: 17px;
   font-variant-numeric: tabular-nums;
@@ -1387,6 +1559,29 @@
   gap: 6px;
   padding-top: 2px;
   transition: opacity 140ms ease;
+}
+.crew-panel__actions-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  animation: crew-panel-actions-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes crew-panel-actions-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crew-panel__actions-group {
+    animation: none;
+  }
 }
 .crew-panel__actions[data-pending] {
   pointer-events: none;
@@ -1448,8 +1643,14 @@
   cursor: pointer;
   transition: opacity 140ms ease;
 }
-.crew-panel__send:hover {
+.crew-panel__send:hover:not(:disabled) {
   opacity: 0.88;
+}
+.crew-panel__send:disabled {
+  background: #d4d4d8;
+  color: #ffffff;
+  cursor: not-allowed;
+  opacity: 1;
 }
 .crew-panel__send:focus-visible {
   outline: 2px solid rgba(0, 96, 226, 0.7);
@@ -1458,6 +1659,10 @@
 .dark .crew-panel__send {
   background: #ededed;
   color: #171717;
+}
+.dark .crew-panel__send:disabled {
+  background: #3a3a40;
+  color: #8b8b92;
 }
 .crew-panel__send > svg {
   width: 16px;
@@ -1469,6 +1674,14 @@
   display: block;
   width: 16px;
   height: 16px;
+}
+
+/* Use direct-child margins instead of grid gap to avoid leftover spacing when a collapsible block is closed. */
+.crew-panel > * + * {
+  margin-top: 8px;
+}
+.crew-panel > .crew-panel__stats {
+  margin-bottom: 0;
 }
 
 /* the details panel's fixed anchor: it is portalled to the body and placed over
@@ -1492,7 +1705,7 @@
    panel. Type: 13/18, no tracking. The old 12.5/500 with -0.075px tracking was
    tuned for Latin: at 12.5px a CJK glyph is only ~12px wide, so medium weight
    fills the counters and the negative tracking pulls strokes into each other —
-   批准 rendered as a smudge. Chinese needs the extra pixel and the lighter
+   "Approve" rendered as a smudge. Chinese needs the extra pixel and the lighter
    weight; Latin keeps medium, because a Latin 400 stem is visibly thinner than
    a CJK 400 stroke at the same size.
 
@@ -1545,6 +1758,40 @@
   box-shadow: 0 0 0 1px #3a3a40;
 }
 
+/* Approve button: keeps .crew-btn's white hairline appearance. Click approves this time; holding for 0.8 seconds
+   fills the bottom blue bar from left to right, and reaching full width triggers always-allow. */
+.crew-btn--select {
+  gap: 5px;
+}
+.crew-approve-hold {
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.crew-approve-hold__fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in oklab, #2479ff 16%, transparent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  pointer-events: none;
+  will-change: transform;
+}
+.dark .crew-approve-hold__fill {
+  background: color-mix(in oklab, #60a5fa 24%, transparent);
+}
+.crew-approve-hold__label {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
 /* Negative tracking is a Latin device: it tightens the gap between stems that
    are already far apart. A CJK glyph is a dense square, so the same tracking
    pulls strokes together and the character fills in. Chinese runs at normal
@@ -1564,23 +1811,21 @@
    #f0f0f0: the cards are already #f0f0f0 plates inside themselves, and a
    tray at the same value would flatten the two levels into one. */
 .usr-crew {
-  padding: 16px;
+  padding: 16px 0 16px 16px;
   border-radius: 16px;
   background: #fafafa;
-  /* 纵向排列 header 和 tree，让 tree 能撑满剩余高度。
-     没有这一层的话 tree 只是普通块级元素，
-     高度等于内容高度，下方的空白就没法被它利用。 */
+  /* Stack header and tree vertically so the tree fills the remaining height.
+     Without this layer the tree is just a normal block element whose height
+     equals its content, so it cannot use the empty space below. */
   display: flex;
   flex-direction: column;
   min-height: 0;
-  /* 代理多到一行放不下时横向滚动，层数多到一屏放不下时纵向滚动。
-     滚动放在托盘这一层而不是 .crew-tree：tree 负责把卡片在
-     可用空间里居中，如果它自己带滚动条，滚动条会吃掉它的高度，
-     主控卡片就会偏离垂直中心。 */
-  overflow: auto;
+  /* The canvas viewport clips itself; pan and zoom are handled by the inner stage transform,
+     no scroll container is used anymore. */
+  overflow: hidden;
 }
 .dark .usr-crew {
-  background: #09090b;
+  background: #18181b;
 }
 .crew-header {
   display: flex;
@@ -1619,65 +1864,213 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  /* `safe center` 而不是 `center`：树比托盘矮时纵向居中（三张卡片不该
-     顶在窗口最上方，下面留一整屏空白会读成「还在加载」）；一旦树比托盘高，
-     `center` 会向上下两侧同时溢出，上半截被裁掉且无法滚动到 ——
-     `safe` 在放不下时退回顶部对齐，滚动就能从第一张卡片开始。
+  /* `safe center` instead of `center`: when the tree is shorter than the tray, centre vertically (three cards should not
+     sit at the very top of the window with a screen of empty tray below, which reads as "still loading"); once the tree is taller than the tray,
+     `center` overflows both up and down, clipping the top half with no way to scroll to it —
+     `safe` falls back to top alignment when it does not fit, so scrolling starts at the first card.
 
-     卡片行按固定 244px 排布，代理多了会超出托盘宽度。
-     溢出交给外层的 .usr-crew 处理（它才是滚动容器），
-     这里保持纯布局角色 —— 否则滚动条会占掉 tree 的高度，
-     主控卡片被顶上去，就不再落在托盘的正中。 */
+     Card rows use a fixed 244px width, so many agents will exceed the tray width.
+     Overflow is handled by the outer .usr-crew (the actual scroll container);
+     this layer stays pure layout — otherwise the scrollbar would consume the tree's height,
+     pushing the lead card up and off the tray's centre. */
   justify-content: safe center;
   min-width: max-content;
+}
+
+/* ---- Canvas viewport and zoom toolbar ------------------------------- */
+.crew-canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  cursor: default;
+  touch-action: none;
+}
+/* Grab mode: all canvas content (including cards) shows a grab cursor; dragging pans.
+   Uses .crew-canvas__stage to raise specificity above card interaction pointer states. */
+.crew-canvas[data-tool="pan"] {
+  cursor: grab;
+}
+.crew-canvas[data-tool="pan"] .crew-canvas__stage,
+.crew-canvas[data-tool="pan"] .crew-canvas__stage * {
+  cursor: grab;
+}
+/* Show a closed-hand cursor consistently while panning. */
+.crew-canvas[data-panning] {
+  cursor: grabbing;
+}
+.crew-canvas[data-panning] .crew-canvas__stage,
+.crew-canvas[data-panning] .crew-canvas__stage * {
+  cursor: grabbing;
+  user-select: none;
+}
+.crew-canvas__stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+/* Zoom/pan/fly are driven frame by frame by the JS camera spring, so no CSS
+   transition may be layered here; otherwise wheel tracking and centring flight would slow each other down. */
+/* Stage size follows the tree's natural size; centring uses a JS-computed translation, no longer flex centring. */
+.crew-canvas .crew-tree {
+  flex: none;
+  width: max-content;
+  min-height: 0;
+  justify-content: flex-start;
+}
+/* Zoom controls copied from compose's SemanticZoom (.sz-zoom / .sz-icon-btn / .sz-readout). */
+.sz-zoom {
+  --sz-surface: #ffffff;
+  --sz-surface-muted: #f5f5f7;
+  --sz-fg: #131316;
+  --sz-text-secondary: #55555f;
+  --sz-border: #e7e7eb;
+  --sz-accent: #2f6fe8;
+  --sz-shadow-resting: 0 1px 2px rgb(16 24 40 / 0.06);
+  --sz-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --sz-duration-fast: 140ms;
+
+  position: absolute;
+  left: 12px;
+  right: auto;
+  bottom: 12px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--sz-border);
+  border-radius: 10px;
+  background: var(--sz-surface);
+  box-shadow: var(--sz-shadow-resting);
+  cursor: default;
+}
+.dark .sz-zoom {
+  --sz-surface: #141416;
+  --sz-surface-muted: #1b1b1e;
+  --sz-fg: #ededf0;
+  --sz-text-secondary: #b4b4bc;
+  --sz-border: #27272c;
+  --sz-accent: #3b7bf0;
+  --sz-shadow-resting: 0 1px 2px rgb(0 0 0 / 0.35);
+}
+.sz-zoom .sz-icon-btn,
+.sz-zoom .sz-readout {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    color var(--sz-duration-fast) var(--sz-ease-standard),
+    background-color var(--sz-duration-fast) var(--sz-ease-standard),
+    opacity var(--sz-duration-fast) var(--sz-ease-standard);
+}
+.sz-zoom .sz-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--sz-text-secondary);
+}
+.sz-zoom .sz-readout {
+  min-width: 46px;
+  height: 28px;
+  color: var(--sz-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  text-align: center;
+}
+.sz-zoom .sz-icon-btn:hover:not(:disabled),
+.sz-zoom .sz-readout:hover {
+  color: var(--sz-fg);
+  background: var(--sz-surface-muted);
+}
+.sz-zoom .sz-icon-btn.is-active {
+  background: color-mix(in oklab, var(--sz-accent) 12%, transparent);
+  color: var(--sz-accent);
+}
+.sz-zoom .sz-icon-btn.is-active:hover {
+  background: color-mix(in oklab, var(--sz-accent) 18%, transparent);
+  color: var(--sz-accent);
+}
+.sz-zoom .sz-icon-btn:active,
+.sz-zoom .sz-readout:active {
+  background: var(--sz-surface-muted);
+  color: var(--sz-fg);
+}
+.sz-zoom .sz-icon-btn:focus-visible,
+.sz-zoom .sz-readout:focus-visible {
+  outline: 2px solid var(--sz-accent);
+  outline-offset: 0;
 }
 /* The card column is a fixed 244px, centred inside whatever column the tree
    gives it: the connectors are drawn between column centres, so a card that
    grew with its column would drift away from its own line. `max-width: 100%`
-   lets it shrink inside a narrower column — the details panel is sized from
-   this box (card width minus 4), so a 231px column yields a 227px panel. */
+   lets it shrink inside a narrower column — the details panel matches this box's
+   width, so a 231px column yields a 231px panel. */
 .crew-lead,
 .crew-slot {
   width: 244px;
   max-width: 100%;
 }
 .crew-lead {
-  /* 水平方向由 margin-inline: auto 居中。
-     在 flex 列容器里这个写法依然有效，且不会影响纵向排列。 */
+  /* Horizontally centred via margin-inline: auto.
+     Works in a flex column container and does not affect vertical stacking. */
   margin-inline: auto;
-  /* 主控卡片不参与纵向拉伸，保持自身高度 */
+  /* The lead card does not stretch vertically; keeps its own height */
   flex: none;
 }
 .crew-slot {
   position: relative;
 }
+/* In light mode, the card's top-right status badge background is unified to #D9D9D9 */
+:root:not(.dark) .ui-crd__action .ui-bdg[data-tone="neutral"] {
+  --ui-bdg-neutral-bg: #d9d9d9;
+}
+/* Crew card dark surface uses panel color #232326 instead of Card's default #19191b */
+.dark .crew-slot .ui-crd {
+  --ui-crd-surface: var(--aui-surface, #232326);
+}
 
-/* 接受 / 丢弃的运行条：挂在主控卡片下方。
-   它是「整次运行」的动作，所以放在主控下面而不是任何子卡片上。
-   横向居中，和主控卡片同一个中心线。 */
+/* Accept / discard run bar: mounted **above** the lead card.
+   It is the conclusion of the whole run; reading the conclusion before looking down at the cards is the natural order.
+   When placed below the cards, the user had to scan the whole tree before seeing the buttons, by which time attention was gone.
+   Horizontally centred, on the same centre line as the lead card. */
 .crew-runbar {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 10px auto 0;
+  /* Bottom margin rather than top margin — in the DOM it comes before .crew-lead,
+     so the spacing belongs between it and the card below. */
+  margin: 0 auto 10px;
   max-width: 100%;
   padding: 6px 10px;
   border-radius: 10px;
   background: var(--ui-bg-subtle, rgba(0, 0, 0, 0.03));
   border: 1px solid var(--ui-border, rgba(0, 0, 0, 0.08));
-  /* 不参与纵向拉伸：它是个附属条，不该撑动卡片行高 */
+  /* Does not stretch vertically: it is an accessory bar and must not affect card row height */
   flex: none;
   font-size: 12px;
   color: var(--ui-text-muted, #6b6b6b);
-  /* 出现时淡入而不是从零高度展开 —— 后者会推挤下面的子卡片，
-     让整个布局在运行结束的瞬间跳一下 */
+  /* Fades in on appearance rather than expanding from zero height — the latter pushes child cards below,
+     making the whole layout jump at the moment the run ends */
   animation: crew-runbar-in 220ms ease-out both;
 }
 
 @keyframes crew-runbar-in {
   from {
     opacity: 0;
-    transform: translateY(-4px);
+    /* Slides in from 4px below: it sits above the cards, so rising from below matches its position.
+        The previous -4px (falling from above) was for when it sat below the cards. */
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -1716,8 +2109,8 @@
   cursor: default;
 }
 
-/* 接受是主操作：它是这一步唯一「往前走」的选择，
-   丢弃是它的对照。用实心而不是描边来表明权重。 */
+/* Accept is the primary action: it is the only "move forward" choice at this step,
+   and discard is its counterpart. Solid rather than outlined to convey weight. */
 .crew-runbar__btn--primary {
   background: var(--ui-accent, #2563eb);
   border-color: transparent;
@@ -1733,8 +2126,8 @@
   margin-top: 4px;
   color: var(--ui-danger, #dc2626);
   font-size: 12px;
-  /* 错误可能很长（比如「工作区有未提交改动」加文件列表），
-     折行而不是溢出，否则运行条会被撑宽到超出卡片列 */
+  /* Errors may be long (e.g. "workspace has uncommitted changes" plus a file list);
+     wrap instead of overflowing, otherwise the run bar widens beyond the card column */
   overflow-wrap: anywhere;
 }
 
@@ -1760,7 +2153,7 @@
   align-items: start;
   justify-content: safe center;
   gap: 12px;
-  /* 在 flex 列容器里不参与纵向拉伸，高度由卡片决定 */
+  /* In a flex column container it does not stretch vertically; height is determined by the card */
   flex: none;
   grid-auto-rows: auto;
 }
@@ -1972,7 +2365,7 @@
   --plug-gitlab: #EA6523;
   --plug-git: #F03C2E;
   --plug-notion: #000000;
-  --plug-linear: #5E6AD2;
+  --plug-linear: #000000;
   --plug-figma: #F24E1E;
   --plug-sentry: #362D59;
   --plug-postgresql: #4169E1;
@@ -1997,11 +2390,11 @@
 }
 :root.dark,
 :root[data-theme="dark"] {
-  --plug-github: #747474;
+  --plug-github: #ffffff;
   --plug-gitlab: #FC6D26;
   --plug-git: #F03C2E;
   --plug-notion: #737373;
-  --plug-linear: #5E6AD2;
+  --plug-linear: #ffffff;
   --plug-figma: #F24E1E;
   --plug-sentry: #76708E;
   --plug-postgresql: #436BE1;
@@ -2026,14 +2419,14 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* 头像                                                                */
+/*                Avatar                                              */
 /* ------------------------------------------------------------------ */
 
-/* 一个圆，里面叠了「按 seed 生成的图案」和首字母。
-   图案负责识别性（同一个 agent 永远同一个样子），
-   首字母负责可读性（一眼知道是哪个）。
+/* A circle with a seed-generated pattern and an initial overlaid.
+   The pattern provides identity (the same agent always looks the same),
+   the initial provides readability (you know at a glance which one it is).
 
-   不用 overflow: hidden：working 时的外圈弧要画在边界上。 */
+   No overflow: hidden — the working outer arc is drawn on the boundary. */
 .ui-avatar {
   position: relative;
   display: inline-flex;
@@ -2056,8 +2449,8 @@
 
 .ui-avatar__initial {
   position: relative;
-  /* 图案已经够淡，文字不需要额外的底色，但加一层极轻的描边
-     能让它在任何图案上都站得住 */
+  /* The pattern is already faint enough and the text needs no extra backdrop, but an extremely light outline
+     keeps it legible on any pattern */
   text-shadow: 0 0 1px rgb(255 255 255 / 0.6);
 }
 
@@ -2073,10 +2466,1070 @@
   }
 }
 
-/* 减少动效偏好：停掉旋转，改成静态弧 ——
-   完全去掉的话「它在跑」这个信息就丢了。 */
+/* Reduced motion preference: stop rotation and show a static arc —
+   removing it entirely would lose the "it is running" information. */
 @media (prefers-reduced-motion: reduce) {
   .ui-avatar__ring {
     animation: none;
   }
+}
+
+/* Member reports / lead summary in the panel */
+.crew-panel__report {
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--pill, #f7f7f7);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.crew-panel__report[role="button"] {
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+.crew-panel__report[role="button"]:hover {
+  background: color-mix(in oklab, var(--accent) 7%, var(--pill, #f7f7f7));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 25%, transparent);
+}
+.crew-panel__report[role="button"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 45%, transparent);
+}
+.dark .crew-panel__report {
+  background: #2a2a2e;
+}
+.dark .crew-panel__report[role="button"]:hover {
+  background: color-mix(in oklab, var(--accent) 12%, #2a2a2e);
+}
+
+/* Highlight feedback when a report/summary in the panel is clicked to locate it in the right-hand thread.
+   The highlight applies to the body content rather than the whole message container, avoiding background spilling into the bottom padding. */
+.crew-thread-message--focus [data-slot="aui_assistant-message-content"] {
+  border-radius: calc(10px * var(--ui-scale));
+  animation: crew-report-focus 1.7s ease-out both;
+}
+@keyframes crew-report-focus {
+  0%,
+  35% {
+    background-color: color-mix(in oklab, var(--accent) 7%, transparent);
+    box-shadow: 0 0 0 calc(6px * var(--ui-scale))
+      color-mix(in oklab, var(--accent) 7%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 calc(6px * var(--ui-scale)) transparent;
+  }
+}
+.crew-panel__report-label {
+  color: #6b6b6b;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.dark .crew-panel__report-label {
+  color: #a1a1a6;
+}
+.crew-panel__report-text {
+  margin: 0;
+  color: #3f3f46;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.crew-panel__report-text::-webkit-scrollbar {
+  display: none;
+}
+.dark .crew-panel__report-text {
+  color: #d4d4d8;
+}
+
+/* ------------------------------------------------------------------ */
+/* Crew switcher: delete button (reuses the history session HoldToConfirm delete style) */
+/* ------------------------------------------------------------------ */
+.crew-switch [class*='_option_'] .chat-history__item-delete {
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  margin-inline-end: 0;
+}
+.crew-switch [class*='_option_']:hover .chat-history__item-delete,
+.crew-switch [class*='_option_']:focus-within .chat-history__item-delete,
+.crew-switch [class*='_option_'][data-active] .chat-history__item-delete {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* ------------------------------------------------------------------ */
+/* Run button and goal popover on the right of the Crew selector */
+/* ------------------------------------------------------------------ */
+.crew-header__switcher-row {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  min-width: 0;
+}
+.crew-run-trigger {
+  flex: none;
+}
+.crew-pause-trigger,
+.crew-stop-trigger {
+  flex: none;
+  padding: 0 calc(10px * var(--ui-scale));
+}
+.crew-stop-trigger__icon {
+  width: calc(11px * var(--ui-scale));
+  height: calc(11px * var(--ui-scale));
+}
+.crew-header__switcher-row .crew-stop-trigger {
+  background: #ef4444;
+  color: #fff;
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 8%);
+}
+.crew-header__switcher-row .crew-stop-trigger:hover:not(:disabled) {
+  background: #dc2626;
+  color: #fff;
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 12%);
+}
+.crew-run-trigger__icon {
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  flex: none;
+}
+.crew-run-trigger__icon.is-spinning {
+  animation: crew-run-spin 0.9s linear infinite;
+}
+@keyframes crew-run-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crew-run-trigger__icon.is-spinning {
+    animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Crew back to sidebar (assistant-sidebar) */
+/* ------------------------------------------------------------------ */
+/* The Crew page splits left/right via assistant-sidebar; scrolling is delegated to the left column's .usr-crew and
+   the right column's Thread scroll areas, and the outer layer no longer scrolls the whole page. */
+.crew-shell--crew {
+  overflow: hidden;
+}
+.crew-workspace {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.assistant-sidebar-wrap {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.assistant-sidebar {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  /* User bubble radius, matching the Build conversation page (thread.aui.tsx uses --bubble-radius). */
+  --bubble-radius: calc(10px * var(--ui-scale));
+}
+/* The left/right columns resize smoothly when toggling the panel, while right-column content is locked to the target width and clipped,
+   so text does not reflow, compress, and expand during the animation. */
+.assistant-sidebar-wrap--animating .assistant-sidebar [data-panel] {
+  transition: flex-grow 320ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.assistant-sidebar-wrap--animating .assistant-sidebar__right {
+  overflow: hidden !important;
+}
+.assistant-sidebar-wrap--animating .assistant-sidebar__panel-shell {
+  width: var(--crew-sidebar-lock-width, 100%);
+  min-width: var(--crew-sidebar-lock-width, 0);
+}
+/* The right column lets the handle button protrude past its left edge without being clipped by react-resizable-panels' scroll. */
+.assistant-sidebar__right {
+  overflow: visible !important;
+}
+.assistant-sidebar-wrap--closed .assistant-sidebar__right {
+  overflow: hidden !important;
+}
+.assistant-sidebar__content {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.assistant-sidebar__content > .usr-crew {
+  flex: 1;
+  min-height: 0;
+}
+/* When the right panel is collapsed, the left column fills the page and the separator and content fade out. */
+.assistant-sidebar-wrap--closed .assistant-sidebar__handle {
+  opacity: 0;
+  pointer-events: none;
+}
+/* Sidebar toggle button: sits fully outside the panel's left edge, vertically centred. When hidden it rests at the middle of the page's right edge. */
+.crew-sidebar-edge-toggle {
+  position: absolute;
+  top: 50%;
+  left: auto;
+  right: calc(100% + calc(4px * var(--ui-scale)));
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(26px * var(--ui-scale));
+  height: calc(46px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-radius: calc(10px * var(--ui-scale));
+  background: var(--panel);
+  color: var(--muted);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 2px 8px rgb(0 0 0 / 8%);
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+.crew-sidebar-edge-toggle:hover {
+  color: var(--text);
+  background: var(--panel);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 4px 14px rgb(0 0 0 / 13%);
+}
+.dark .crew-sidebar-edge-toggle {
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 10%),
+    0 2px 8px rgb(0 0 0 / 35%);
+}
+.dark .crew-sidebar-edge-toggle:hover {
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 14%),
+    0 4px 14px rgb(0 0 0 / 45%);
+}
+/* When the panel is closed and an agent has already produced content, a soft theme-colour halo lights around the button.
+   Same material as the Crew status card glow: tight edge light + symmetric diffused soft glow. */
+.crew-sidebar-edge-toggle[data-has-output] {
+  border-color: color-mix(in oklab, var(--accent) 42%, var(--line));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--accent) 28%, var(--line)),
+    0 0 0 1px color-mix(in oklab, var(--accent) 20%, transparent),
+    0 0 calc(20px * var(--ui-scale)) calc(2px * var(--ui-scale))
+      color-mix(in oklab, var(--accent) 55%, transparent);
+}
+.crew-sidebar-edge-toggle[data-has-output]:hover {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--accent) 34%, var(--line)),
+    0 0 0 1px color-mix(in oklab, var(--accent) 24%, transparent),
+    0 0 calc(24px * var(--ui-scale)) calc(2px * var(--ui-scale))
+      color-mix(in oklab, var(--accent) 62%, transparent);
+}
+.dark .crew-sidebar-edge-toggle[data-has-output] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--accent) 36%, rgb(255 255 255 / 10%)),
+    0 0 0 1px color-mix(in oklab, var(--accent) 24%, transparent),
+    0 0 calc(20px * var(--ui-scale)) calc(2px * var(--ui-scale))
+      color-mix(in oklab, var(--accent) 55%, transparent);
+}
+.dark .crew-sidebar-edge-toggle[data-has-output]:hover {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--accent) 42%, rgb(255 255 255 / 14%)),
+    0 0 0 1px color-mix(in oklab, var(--accent) 28%, transparent),
+    0 0 calc(24px * var(--ui-scale)) calc(2px * var(--ui-scale))
+      color-mix(in oklab, var(--accent) 62%, transparent);
+}
+.crew-workspace--collapsed > .crew-sidebar-edge-toggle {
+  right: calc(12px * var(--ui-scale));
+  left: auto;
+}
+/* The handoff card keeps AgentHandoff's built-in style; only minor size adjustments inside the panel are done here. */
+.crew-agent-handoff {
+  max-width: 100%;
+}
+/* The panel shell keeps margin so .assistant-sidebar__panel's rounded corners are fully visible;
+   top/bottom/right align with the Crew tree's padding. No left padding, so the invisible separator
+   sits flush against the panel's left edge with the drag hot zone exactly on the panel edge. */
+.assistant-sidebar__panel-shell {
+  position: relative;
+  box-sizing: border-box;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: calc(16px * var(--ui-scale)) calc(16px * var(--ui-scale))
+    calc(16px * var(--ui-scale)) 0;
+  transition:
+    opacity 220ms ease,
+    transform 320ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+/* Collapsed state: content slides out to the right and fades, matching the narrowing right column. */
+.assistant-sidebar-wrap--closed .assistant-sidebar__panel-shell {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(calc(18px * var(--ui-scale)));
+}
+.assistant-sidebar__panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: calc(16px * var(--ui-scale));
+  background: var(--panel);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+.dark .assistant-sidebar__panel {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+}
+/* The Thread root normally paints --bg; inside the rounded panel it becomes transparent to reveal the panel's own background,
+   while --color-background used by gradient/background utilities is aligned to the panel background. */
+.assistant-sidebar__panel .aui-thread-root {
+  --color-background: var(--panel);
+  --thread-footer-bg: var(--panel);
+  background: transparent;
+}
+.assistant-sidebar__thread {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Composer card inside the right panel: only background, border, and radius are styled;
+   shadow is unified via .aui-composer-root's drop-shadow, no longer writing conflicting shadows
+   for build/run cards separately. */
+.assistant-sidebar__panel .aui-composer-shell {
+  position: relative;
+  z-index: 1;
+  padding: calc(10px * var(--ui-scale));
+  border-radius: calc(22px * var(--ui-scale));
+  border-color: var(--composer-border);
+  background: var(--panel);
+}
+/* The bottom input area sits at exactly the same position in both build and run modes.
+
+   Thread's base has two sets of values toggled by "has messages":
+
+     Empty state: Viewport uses pt-[40vh] + pb-8, footer uses pb-6
+     With messages: Viewport uses pt-[24px], footer uses pb-4
+
+   Build mode always has member/lead intro messages, so it uses the second set; a running Crew
+   often has no reports yet (buildCrewMessages returns empty), so it falls into the empty-state set and the input
+   is lifted to the middle of the panel with an extra 16px at the bottom, not matching build mode.
+
+   The panel does not need the empty-state "lift input to page middle" layout: within the panel,
+   merge the two sets into one — fixed 24px top, no bottom padding, footer uniformly 16px.
+   The two rules below are unlayered normal rules, overriding Tailwind utilities
+   pt-[40vh] / pb-8 / pb-6 / pb-4. */
+.assistant-sidebar__panel [data-slot="aui_thread-viewport"] {
+  padding-top: calc(24px * var(--ui-scale));
+  padding-bottom: 0;
+}
+.assistant-sidebar__panel .aui-thread-footer-fade {
+  padding-bottom: calc(16px * var(--ui-scale));
+}
+/* Keep the footer pinned to the bottom of the scroll container in all states: build, run, and empty.
+   `margin-top: auto` covers the case where content is shorter than the panel, without relying on
+   the message column happening to get flex-1. */
+.assistant-sidebar__panel .aui-thread-viewport-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: auto;
+}
+.assistant-sidebar__panel .aui-composer-input {
+  width: 100%;
+  padding: 5px 8px 8px;
+  font-size: calc(14px * var(--ui-scale));
+  line-height: 1.5;
+  color: var(--text);
+  resize: none;
+  max-height: calc(160px * var(--ui-scale));
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.assistant-sidebar__panel .aui-composer-placeholder {
+  font-size: calc(14px * var(--ui-scale));
+}
+/* Attachment entry is hidden; the action row only pushes the send button to the right. */
+.assistant-sidebar__panel .aui-composer-action-wrapper {
+  justify-content: flex-end;
+}
+.assistant-sidebar__panel .aui-composer-send,
+.assistant-sidebar__panel .aui-composer-cancel {
+  width: calc(32px * var(--ui-scale));
+  height: calc(32px * var(--ui-scale));
+  background: var(--text);
+  color: var(--panel);
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease;
+}
+.assistant-sidebar__panel .aui-composer-send:hover:not(:disabled),
+.assistant-sidebar__panel .aui-composer-cancel:hover:not(:disabled) {
+  opacity: 0.88;
+}
+.assistant-sidebar__panel .aui-composer-send:active:not(:disabled),
+.assistant-sidebar__panel .aui-composer-cancel:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.assistant-sidebar__panel .aui-composer-send:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.assistant-sidebar__panel .aui-composer-send-icon {
+  width: calc(17px * var(--ui-scale));
+  height: calc(17px * var(--ui-scale));
+}
+/* Sidebar messages go only to the lead and have no attachment support; hide the attachment entry and keep only the send button. */
+.assistant-sidebar__panel .aui-composer-add-attachment {
+  display: none;
+}
+/* Reports/user messages in the sidebar also allow selection and copying. */
+.assistant-sidebar__panel .aui-composer-leading {
+  display: inline-flex;
+  align-items: center;
+  margin-right: auto;
+}
+.assistant-sidebar__panel [data-slot="aui_assistant-message-content"],
+.assistant-sidebar__panel .aui-user-message-content {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.assistant-sidebar__panel .aui-user-message-content > p {
+  margin: 0;
+}
+.assistant-sidebar__panel .aui-user-message-content > p + p {
+  margin-top: 0.35em;
+}
+@media (prefers-reduced-motion: reduce) {
+  .assistant-sidebar__panel .aui-composer-send,
+  .assistant-sidebar__panel .aui-composer-cancel {
+    transition: none;
+  }
+}
+/* The separator keeps only the draggable hot zone, without visible divider lines or handles. */
+.assistant-sidebar__handle {
+  background: transparent;
+  cursor: col-resize;
+}
+.crew-sidebar__mode-btn {
+  flex: none;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 calc(12px * var(--ui-scale));
+  border-radius: var(--radius-pill, 999px);
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: 600;
+}
+/* The two modes use only two colors: build = theme color, run = gray.
+
+   Not using ArcButton's variant: its secondary background is --surface (panel white in light mode),
+   which is invisible on the panel, and on hover the base class overrides it to --surface-muted,
+   losing the build mode's theme color. Here --build / --run classes each set their own background.
+   Selectors include [data-variant] (0,4,0), higher than the base class .root:hover:not(:disabled)
+   at 0,3,0, without depending on stylesheet load order. */
+.crew-sidebar__mode-btn--build[data-variant],
+.crew-sidebar__mode-btn--build[data-variant]:hover:not(:disabled) {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 8%);
+}
+.crew-sidebar__mode-btn--build[data-variant]:active:not(:disabled) {
+  background: color-mix(in oklab, var(--accent) 88%, #000);
+}
+.crew-sidebar__mode-btn--run[data-variant],
+.crew-sidebar__mode-btn--run[data-variant]:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--text) 8%, transparent);
+  color: var(--muted);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.crew-sidebar__mode-btn--run[data-variant]:active:not(:disabled) {
+  background: color-mix(in oklab, var(--text) 14%, transparent);
+}
+/* Pressing only changes color, not position: ArcButton's base is :active { transform: scale(0.97) },
+   and this mode button should not jump when pressed. Also carries [data-variant] to beat the base class. */
+.crew-sidebar__mode-btn[data-variant]:active:not(:disabled) {
+  transform: none;
+}
+.crew-sidebar__mode-icon {
+  flex: none;
+}
+.crew-sidebar__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(6px * var(--ui-scale));
+  max-width: 260px;
+  padding: calc(24px * var(--ui-scale));
+  text-align: center;
+  color: var(--muted);
+}
+.crew-sidebar__empty-title {
+  margin: calc(2px * var(--ui-scale)) 0 0;
+  color: var(--text);
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: 600;
+}
+.crew-sidebar__empty-desc {
+  margin: 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.6;
+}
+
+/* ------------------------------------------------------------------ */
+/* Run-level shared board (CrewBoardPanel) */
+/* ------------------------------------------------------------------ */
+.crew-board {
+  margin: calc(10px * var(--ui-scale)) calc(12px * var(--ui-scale)) 0;
+  border-radius: calc(16px * var(--ui-scale));
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--panel) 88%, var(--text) 4%),
+    var(--panel) 42%
+  );
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--line) 72%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.45),
+    0 1px 2px rgb(0 0 0 / 4%),
+    0 10px 24px -20px rgb(0 0 0 / 30%);
+  overflow: hidden;
+  flex: none;
+}
+.dark .crew-board {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--line) 70%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.04),
+    0 1px 2px rgb(0 0 0 / 30%),
+    0 10px 24px -18px rgb(0 0 0 / 60%);
+}
+.crew-board__toggle {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  width: 100%;
+  min-height: calc(42px * var(--ui-scale));
+  padding: calc(8px * var(--ui-scale)) calc(11px * var(--ui-scale));
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+.crew-board__toggle:hover {
+  background: color-mix(in oklab, var(--text) 4%, transparent);
+}
+.crew-board__toggle:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent, #2479ff) 48%, transparent);
+}
+.crew-board__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
+  border-radius: calc(8px * var(--ui-scale));
+  background: color-mix(in oklab, var(--accent, #2479ff) 10%, transparent);
+  color: var(--accent, #2479ff);
+}
+.dark .crew-board__icon {
+  background: color-mix(in oklab, var(--accent, #60a5fa) 16%, transparent);
+  color: var(--accent, #60a5fa);
+}
+.crew-board__title {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: 0.005em;
+  text-wrap: balance;
+}
+.crew-board__count.ui-bdg {
+  --h: calc(18px * var(--ui-scale));
+  min-width: calc(18px * var(--ui-scale));
+  height: var(--h);
+  padding: 0 calc(6px * var(--ui-scale));
+  font-size: calc(10.5px * var(--ui-scale));
+}
+.crew-board__chevron {
+  flex: none;
+  color: var(--muted);
+  opacity: 0.65;
+  transform: rotate(-90deg);
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 140ms ease;
+}
+
+/* Run history switcher: reuses the board's shell/collapse visuals with run-row specifics. */
+.crew-run-history__icon {
+  background: color-mix(in oklab, var(--accent, #2479ff) 8%, transparent);
+}
+.crew-run-history__viewing-tag {
+  flex: none;
+  padding: calc(1px * var(--ui-scale)) calc(6px * var(--ui-scale));
+  border-radius: 999px;
+  background: color-mix(in oklab, #f59e0b 16%, transparent);
+  color: #b45309;
+  font-size: calc(10px * var(--ui-scale));
+  font-weight: 600;
+}
+.dark .crew-run-history__viewing-tag {
+  color: #fbbf24;
+}
+.crew-run-history__list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1px * var(--ui-scale));
+  max-height: calc(220px * var(--ui-scale));
+  overflow-y: auto;
+  padding: calc(4px * var(--ui-scale)) calc(6px * var(--ui-scale))
+    calc(8px * var(--ui-scale));
+  background: color-mix(in oklab, var(--text) 1.5%, transparent);
+  overscroll-behavior: contain;
+}
+.crew-run-history__item {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--ui-scale));
+  width: 100%;
+  min-width: 0;
+  padding: calc(7px * var(--ui-scale)) calc(8px * var(--ui-scale));
+  border: none;
+  border-radius: calc(10px * var(--ui-scale));
+  background: transparent;
+  color: var(--fg-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+.crew-run-history__item:hover:not(:disabled):not(.is-active) {
+  background: color-mix(in oklab, var(--text) 4.5%, transparent);
+  color: var(--text);
+}
+.crew-run-history__item.is-active {
+  background: color-mix(in oklab, var(--accent, #2479ff) 9%, transparent);
+  color: var(--text);
+}
+.dark .crew-run-history__item.is-active {
+  background: color-mix(in oklab, var(--accent, #60a5fa) 16%, transparent);
+}
+.crew-run-history__item:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.crew-run-history__item:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent, #2479ff) 46%, transparent);
+}
+.crew-run-history__dot {
+  flex: none;
+  width: calc(7px * var(--ui-scale));
+  height: calc(7px * var(--ui-scale));
+  border-radius: 999px;
+  background: var(--muted);
+  opacity: 0.55;
+}
+.crew-run-history__dot[data-status='active'] {
+  background: var(--accent, #2479ff);
+  opacity: 1;
+}
+.crew-run-history__dot[data-status='done'] {
+  background: #16a34a;
+  opacity: 1;
+}
+.crew-run-history__dot[data-status='failed'] {
+  background: #ef4444;
+  opacity: 1;
+}
+.crew-run-history__dot[data-status='waiting'],
+.crew-run-history__dot[data-status='needs_review'],
+.crew-run-history__dot[data-status='paused'] {
+  background: #f59e0b;
+  opacity: 1;
+}
+.crew-run-history__main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.crew-run-history__goal {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: 550;
+  line-height: 1.35;
+}
+.crew-run-history__meta {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--ui-scale));
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: calc(10.5px * var(--ui-scale));
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.crew-run-history__accepted {
+  color: #16a34a;
+}
+.dark .crew-run-history__accepted {
+  color: #22c55e;
+}
+.crew-run-history__legacy {
+  color: #b45309;
+}
+.dark .crew-run-history__legacy {
+  color: #fbbf24;
+}
+.crew-run-history__status.ui-bdg {
+  flex: none;
+  --h: calc(18px * var(--ui-scale));
+  padding: 0 calc(6px * var(--ui-scale));
+  font-size: calc(10px * var(--ui-scale));
+}
+.crew-board__toggle:hover .crew-board__chevron {
+  opacity: 1;
+}
+.crew-board[data-open] .crew-board__chevron {
+  transform: rotate(0deg);
+}
+.crew-board__collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    grid-template-rows 300ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 180ms ease,
+    visibility 0s linear 300ms;
+}
+.crew-board[data-open] .crew-board__collapse {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    grid-template-rows 300ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 180ms ease,
+    visibility 0s;
+}
+.crew-board__collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+.crew-board__list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: calc(1px * var(--ui-scale));
+  max-height: calc(268px * var(--ui-scale));
+  overflow-y: auto;
+  padding: calc(4px * var(--ui-scale)) calc(8px * var(--ui-scale))
+    calc(8px * var(--ui-scale)) calc(7px * var(--ui-scale));
+  background: color-mix(in oklab, var(--text) 1.5%, transparent);
+  overscroll-behavior: contain;
+}
+.crew-board__list::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.crew-board__list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.crew-board__list::-webkit-scrollbar-thumb {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--text) 16%, transparent);
+  background-clip: padding-box;
+}
+.crew-board__list::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--text) 30%, transparent);
+  background-clip: padding-box;
+}
+.crew-board__list::-webkit-scrollbar-button {
+  display: none;
+}
+.crew-board__list::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.crew-board__post {
+  --board-kind: #a1a1aa;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--ui-scale));
+  padding: calc(7px * var(--ui-scale)) calc(8px * var(--ui-scale))
+    calc(7px * var(--ui-scale)) calc(9px * var(--ui-scale));
+  border-radius: calc(11px * var(--ui-scale));
+  transition: background-color 140ms ease;
+  animation: crew-board-post-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.crew-board__post:hover {
+  background: color-mix(in oklab, var(--text) 3.5%, transparent);
+}
+.crew-board__post[data-kind="progress"] {
+  --board-kind: #3b82f6;
+}
+.crew-board__post[data-kind="finding"] {
+  --board-kind: #10b981;
+}
+.crew-board__post[data-kind="failed_hypothesis"] {
+  --board-kind: #f59e0b;
+}
+.crew-board__post[data-kind="blocker"] {
+  --board-kind: #ef4444;
+}
+.crew-board__post[data-kind="request"] {
+  --board-kind: #8b5cf6;
+}
+.crew-board__agent {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: calc(15px * var(--ui-scale));
+  height: calc(15px * var(--ui-scale));
+  border-radius: calc(5px * var(--ui-scale));
+  color: var(--muted);
+  overflow: hidden;
+}
+.crew-board__agent > svg,
+.crew-board__agent > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.crew-board__agent > span {
+  width: 100%;
+  height: 100%;
+}
+.crew-board__handoff-meta {
+  display: flex;
+  align-items: center;
+  gap: calc(5px * var(--ui-scale));
+  min-width: 0;
+}
+.crew-board__agent-handoff {
+  width: 100%;
+  max-width: 100%;
+  gap: 0;
+}
+.crew-board__agent-handoff > div:first-child {
+  gap: calc(6px * var(--ui-scale));
+  min-width: 0;
+}
+.crew-board__agent-handoff > div:first-child > span {
+  gap: calc(4px * var(--ui-scale));
+  max-width: 100%;
+  min-width: 0;
+  padding: calc(2px * var(--ui-scale)) calc(7px * var(--ui-scale));
+  font-size: calc(11px * var(--ui-scale));
+  line-height: 16px;
+}
+.crew-board__agent-handoff > div:first-child > span:first-child {
+  color: var(--text);
+  opacity: 1;
+}
+.crew-board__agent-handoff > div:first-child > span > svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+.crew-board__agent-handoff > div:first-child > svg {
+  width: 12px;
+  height: 12px;
+}
+@keyframes crew-board-post-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crew-board__post {
+    animation: none;
+  }
+  .crew-board__chevron,
+  .crew-board__post,
+  .crew-board__collapse,
+  .crew-board[data-open] .crew-board__collapse {
+    transition: none;
+  }
+}
+.crew-board__meta {
+  display: flex;
+  align-items: center;
+  gap: calc(5px * var(--ui-scale));
+  min-width: 0;
+  color: var(--muted);
+  font-size: calc(10.5px * var(--ui-scale));
+  line-height: 1.3;
+}
+.crew-board__kind.ui-bdg {
+  --h: calc(17px * var(--ui-scale));
+  height: var(--h);
+  padding: 0 calc(5px * var(--ui-scale));
+  font-size: calc(9.5px * var(--ui-scale));
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.crew-board__node {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: calc(11.5px * var(--ui-scale));
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crew-board__time {
+  margin-left: auto;
+  flex: none;
+  color: var(--muted);
+  font-size: calc(10px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+}
+.crew-board__text {
+  min-width: 0;
+  color: color-mix(in oklab, var(--text) 92%, var(--muted));
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.crew-board__markdown > :first-child {
+  margin-top: 0;
+}
+.crew-board__markdown > :last-child {
+  margin-bottom: 0;
+}
+.crew-board__markdown p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.crew-board__markdown p + p {
+  margin-top: calc(4px * var(--ui-scale));
+}
+.crew-board__markdown strong {
+  font-weight: 650;
+  color: var(--text);
+}
+.crew-board__markdown em {
+  font-style: italic;
+}
+.crew-board__markdown a {
+  color: var(--accent, #2479ff);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dark .crew-board__markdown a {
+  color: var(--accent, #60a5fa);
+}
+.crew-board__markdown ul,
+.crew-board__markdown ol {
+  margin: calc(3px * var(--ui-scale)) 0;
+  padding-left: calc(18px * var(--ui-scale));
+}
+.crew-board__markdown li {
+  margin: calc(1px * var(--ui-scale)) 0;
+}
+.crew-board__markdown li > p {
+  margin: 0;
+}
+.crew-board__markdown code {
+  padding: 1px calc(4px * var(--ui-scale));
+  border-radius: calc(4px * var(--ui-scale));
+  background: color-mix(in oklab, var(--text) 7%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+}
+.crew-board__markdown pre {
+  margin: calc(4px * var(--ui-scale)) 0;
+  padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale));
+  border-radius: calc(7px * var(--ui-scale));
+  background: color-mix(in oklab, var(--text) 6%, var(--panel));
+  overflow-x: auto;
+}
+.dark .crew-board__markdown pre {
+  background: color-mix(in oklab, #000 34%, var(--panel));
+}
+.crew-board__markdown pre code {
+  padding: 0;
+  background: transparent;
+  font-size: calc(11px * var(--ui-scale));
+  line-height: 1.45;
+  white-space: pre;
+}
+.crew-board__markdown blockquote {
+  margin: calc(4px * var(--ui-scale)) 0;
+  padding-left: calc(8px * var(--ui-scale));
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+.crew-board__markdown h1,
+.crew-board__markdown h2,
+.crew-board__markdown h3,
+.crew-board__markdown h4 {
+  margin: calc(5px * var(--ui-scale)) 0 calc(2px * var(--ui-scale));
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: 650;
+  line-height: 1.35;
+}
+.crew-board__markdown hr {
+  margin: calc(6px * var(--ui-scale)) 0;
+  border: none;
+  border-top: 1px solid var(--line);
+}
+.crew-board__markdown table {
+  display: block;
+  max-width: 100%;
+  margin: calc(4px * var(--ui-scale)) 0;
+  border-collapse: collapse;
+  overflow-x: auto;
+  font-size: calc(11px * var(--ui-scale));
+}
+.crew-board__markdown th,
+.crew-board__markdown td {
+  padding: calc(3px * var(--ui-scale)) calc(6px * var(--ui-scale));
+  border: 1px solid var(--line);
+  text-align: left;
+}
+.crew-board__markdown th {
+  background: color-mix(in oklab, var(--text) 5%, transparent);
+  font-weight: 600;
 }

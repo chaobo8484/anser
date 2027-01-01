@@ -1,5 +1,4 @@
-/* affectui.com free component — MIT license.
-   Installed from the official shadcn registry: https://www.affectui.com/r/spinner.json */
+/* affectui.com component (MIT license). https://www.affectui.com/r/spinner.json */
 "use client";
 
 import type { ComponentPropsWithRef } from "react";

@@ -14,8 +14,7 @@
     "noEmit": true,
     "jsx": "react-jsx",
 
-    /* shadcn / assistant-ui 的组件生成器按 "@/*" 解析 import。
-       没有这个别名，`assistant-ui add` 会在预检阶段就失败。 */
+    /* Path alias "@/*" used by frontend imports. */
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]

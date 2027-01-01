@@ -1,49 +1,46 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown, GitFork, ListTodo, MessageSquare, Settings, type LucideProps } from 'lucide-react'
+import { ChevronDown, Frame, Settings, type LucideProps } from 'lucide-react'
 import { SETTINGS_ICON, SETTINGS_ORDER, type SettingsCategory } from './settings-nav'
-import { NAV_SPRING, prefersReducedMotion, springTo } from './spring'
+import { prefersReducedMotion } from './motion'
 import { useNavLamp } from './navlamp'
 import { usePresence } from './use-presence'
 
 /**
- * 主导航，两种形态共用一份实现（参照 yetone/magpie 的 #nav）：
+ * Main navigation, shared by both forms:
  *
- *   variant="side"  侧边栏里的纵向列表：34px 行，无分组标题
- *   variant="top"   标题栏里的横向标签：28px 胶囊，选中项由一块滑动的底衬标记
+ *   variant="side"  vertical list in the sidebar: 34px rows, no group titles
+ *   variant="top"   horizontal tabs in the title bar: 28px pills, selected item marked by a sliding backdrop
  *
- * 「设置」在侧边栏里固定到底部（由 Sidebar 的 .side-foot 渲染），
- * 在顶部标签里仍平铺在末尾，保持单行。
+ * "Settings" is fixed at the bottom in the sidebar (rendered by Sidebar's .side-foot),
+ * and stays inline at the end in the top tab row, keeping it one line.
  *
- * 图标用 lucide-react。尺寸与线宽通过 CSS（.nav-ic）统一控制，
- * 组件本身只负责画路径，不写死 width/height。
+ * Icons use lucide-react. Size and stroke width are controlled uniformly via CSS (.nav-ic);
+ * the component only draws paths and does not hardcode width/height.
  */
 
-export type SectionId = 'crew' | 'chat' | 'tasks' | 'settings'
+export type SectionId = 'canvas' | 'settings'
 
 export interface NavItem {
   id: SectionId
   label: string
   icon: ComponentType<LucideProps>
-  /** 附加到图标上的类名，用于按项微调（如翻转、旋转） */
+  /** Class name added to the icon, for per-item tweaks (e.g. flip, rotate) */
   iconClass?: string
 }
 
-/** 导航项的结构。文案在渲染时按当前语言填入，见 navItems()。 */
+/** Navigation item structure. Labels are filled at render time for the current language, see navItems(). */
 const NAV_DEFS: { id: SectionId; icon: ComponentType<LucideProps>; iconClass?: string }[] = [
-  // Crew 用倒转的 git-fork：原图标是上方两个圆汇入下方一个圆，
-  // 翻转后变成上方一个圆分成下方两个，更贴近「一个主代理派生出多个子代理」。
-  { id: 'crew', icon: GitFork, iconClass: 'nav-ic--flip-y' },
-  { id: 'chat', icon: MessageSquare },
-  { id: 'tasks', icon: ListTodo },
+  // Canvas sits first, to the left of the existing items in the horizontal top-tab form.
+  { id: 'canvas', icon: Frame },
 ]
 
 const SETTINGS_DEF = { id: 'settings' as const, icon: Settings }
 
 /**
- * 按语言生成导航项。
- * 标签来自 ui-copy.ts，切换语言时整份列表重新生成，
- * 顶部标签的底衬会因文字宽度变化重新测量，位置自动跟上。
+ * Build navigation items for the current language.
+ * Labels come from ui-copy.ts; switching language regenerates the whole list,
+ * so the top-tab backdrop remeasures for changed text width and follows automatically.
  */
 export function navItems(nav: Record<SectionId, string>): {
   items: NavItem[]
@@ -59,22 +56,22 @@ interface NavListProps {
   variant: 'side' | 'top'
   active: SectionId
   onSelect: (id: SectionId) => void
-  /** 导航项名称，键与 SectionId 对应 */
+  /** Navigation item names, keyed by SectionId */
   nav: Record<SectionId, string>
-  /** 主导航的无障碍名称 */
+  /** Accessible name for the main navigation */
   label: string
   /**
-   * 以下三项只在 variant="top" 时使用。
+   * The next three are used only when variant="top".
    *
-   * 侧边栏收起后，「设置」的分类子项原本无处可去 —— 它们在 .side-foot 里，
-   * 而整个侧边栏此时是卸载状态。顶部形态下改成从「设置」标签向下弹出的浮层，
-   * 与侧边栏里「子项从父项长出来」是同一个隐喻，只是方向从向上变成向下。
+   * When the sidebar is collapsed, Settings category children have nowhere to go -- they live in
+   * .side-foot, while the whole sidebar is unmounted. In top form they become a popover dropping
+   * below the Settings tab, the same metaphor as children growing out of the parent in the sidebar, only downward.
    */
   settingsCategory?: SettingsCategory
   onSelectSettingsCategory?: (id: SettingsCategory) => void
   settingsOpen?: boolean
   onToggleSettings?: () => void
-  /** 设置分类的文案，与 Sidebar 用的是同一份 */
+  /** Settings category copy, shared with Sidebar */
   settingsLabels?: Record<SettingsCategory, string>
 }
 
@@ -94,31 +91,31 @@ export default function NavList({
   const navRef = useRef<HTMLElement>(null)
   const thumbRef = useRef<HTMLElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  /* 底衬的位置、尺寸、透明度全部由 effect 命令式写入 DOM。
+  /* Backdrop position, size, and opacity are all written imperatively to the DOM by the effect.
    *
-   * thumbReady 用 ref 而不是 state：它只影响「首次是否直接到位」这个
-   * 判断，不参与渲染。用 state 会引入两个问题 ——
-   *   1. 闭包陷阱：effect 的依赖里没有它（写了会无限循环），
-   *      于是 effect 内读到的永远是首次渲染时的值；
-   *   2. 多余的渲染：setState 会让组件重跑，打断正在进行的弹簧。
+   * thumbReady uses a ref instead of state: it only affects the "snap into place on first load"
+   * decision and does not participate in rendering. Using state would introduce two problems --
+   *   1. Stale closure: the effect deps do not include it (doing so would loop forever),
+   *      so the effect always reads the value from the first render;
+   *   2. Extra render: setState re-runs the component, interrupting the in-progress spring.
    *
-   * 用 ref 则每次读到的都是最新值，且不触发渲染。 */
+   * A ref always reads the latest value and does not trigger rendering. */
   const thumbReadyRef = useRef(false)
 
-  // 指针高亮只在侧边栏形态启用
+  // Pointer highlight is enabled only in sidebar form
   useNavLamp(navRef, variant === 'side')
 
-  /* 选中底衬：用弹簧把一块底衬送到当前选中项的位置。
+  /* Selected backdrop: a spring moves a backdrop to the current selected item.
    *
-   * 两种形态共用这段逻辑，只是走的轴不同：
+   * Both forms share this logic; only the axis differs:
    *
-   *   顶部标签（.seg）  横向滑动，量 offsetLeft / offsetWidth
-   *   侧边栏（.nav）    纵向滑动，量 offsetTop / offsetHeight
+   *   Top tabs (.seg)  slide horizontally, measure offsetLeft / offsetWidth
+   *   Sidebar (.nav)   slide vertically, measure offsetTop / offsetHeight
    *
-   * 位置靠测量得出，所以窗口缩放、标签文字变化、字号档位切换都能跟上。
+   * Position is measured, so window resizing, label text changes, and font-size steps all keep up.
    *
-   * 用弹簧而不是 CSS transition：中途反向时弹簧会保留动量，
-   * 而 transition 会从头重来。连续点几个不同项时差别很明显。 */
+   * Uses a spring instead of a CSS transition: on reversal mid-way the spring keeps momentum,
+   * while a transition restarts from zero. The difference is obvious when clicking several items in a row. */
   useEffect(() => {
     const nav = navRef.current
     const thumb = thumbRef.current
@@ -126,99 +123,121 @@ export default function NavList({
 
     const target = nav.querySelector<HTMLElement>('.nav-row.on')
     if (!target) {
-      /* 当前选中项不在这个容器里。
+      /* The current selected item is not in this container.
        *
-       * 侧边栏形态下会发生：选中「设置」时，那一行由 .side-foot 渲染，
-       * 不在 .nav 内。这时底衬应该**隐藏**，但不能把 thumbReady 重置成
-       * false —— 重置的后果是：用户从「设置」切回任一主导航项时，
-       * 底衬被当成「首次出现」，直接跳到目标位置，没有滑动动画。
+       * Happens in sidebar form: when "Settings" is selected, that row is rendered by .side-foot,
+       * not inside .nav. The backdrop should be **hidden** then, but thumbReady must not be reset to
+       * false -- resetting would mean when the user switches from Settings back to any main nav item,
+       * the backdrop is treated as "first appearance" and jumps directly to the target with no slide animation.
        *
-       * 所以这里只把透明度降到 0，保留 ready 状态。 */
+       * So only drop opacity to 0 here, keeping the ready state. */
       thumb.style.opacity = '0'
       return
     }
 
     const isTop = variant === 'top'
-    // 顶部走横向，侧边栏走纵向
+    // Top slides horizontally, sidebar vertically
     const targetPos = isTop ? target.offsetLeft : target.offsetTop
     const targetSize = isTop ? target.offsetWidth : target.offsetHeight
 
-    /* 首次出现、减少动效时直接到位，不做动画。
+    /* Snap into place without animation on first appearance or reduced motion.
      *
-     * 首次必须直接到位：那时底衬还没量过，从 0 弹过去会看到一个
-     * 从左上角飞过来的块，很突兀。
+     * First appearance must snap: the backdrop has not been measured yet; springing from 0
+     * would show a block flying in from the top-left, which is jarring.
      *
-     * 但「底衬当前是隐藏的」不等于首次 —— 从「设置」（在 .side-foot
-     * 里）切回主导航项时，底衬是 hidden 但已经 ready 过。那种情况
-     * 应该动画过去，让用户看到它是从上一处滑来的。
+     * But "backdrop is currently hidden" does not mean first appearance -- when switching back from Settings
+     * (in .side-foot) to a main nav item, the backdrop is hidden but has been ready before. In that case
+     * it should animate over, so the user sees it slide from the previous position.
      *
-     * 读 ref 而不是闭包里的 state：effect 依赖里没有它（写了会循环），
-     * state 版本读到的永远是首次渲染的 false。 */
+     * Read the ref rather than a closure state: the effect deps do not include it (doing so would loop),
+     * the state version would always read false from the first render. */
     const instant = !thumbReadyRef.current || prefersReducedMotion()
 
     const write = (pos: number, size: number) => {
       thumb.style.transform = isTop
         ? `translateX(${pos.toFixed(2)}px)`
         : `translateY(${pos.toFixed(2)}px)`
-      // 从「选中项不在本容器」的隐藏态恢复时，这里把透明度提回来
+      // Restoring from the hidden state (selected item not in this container), raise opacity back here
       thumb.style.opacity = '1'
-      /* 尺寸也直接写 DOM，不走 state。
+      /* Size is also written directly to the DOM, not via state.
        *
-       * 走 state 的代价是：setState 触发重渲染，而重渲染时
-       * React 会重新应用 JSX 里的属性 —— 即使 JSX 里没写 width，
-       * 也可能因为组件重跑而让 effect 的写入时序变复杂。
-       * 底衬是纯装饰，不需要参与 React 的渲染循环。 */
+       * The cost of state: setState triggers a re-render, and on re-render
+       * React reapplies attributes from JSX -- even when JSX has no width,
+       * a component rerun can complicate the effect's write ordering.
+       * The backdrop is purely decorative and need not join React's render loop. */
       if (isTop) thumb.style.width = `${size.toFixed(2)}px`
       else thumb.style.height = `${size.toFixed(2)}px`
     }
 
     if (instant) {
       write(targetPos, targetSize)
-      // 下一帧再显示，确保尺寸已经写进去，不会闪一下窄/矮的
+      // Show on the next frame, ensuring size is written in, avoiding a flash of narrow/short
       requestAnimationFrame(() => {
         thumbReadyRef.current = true
       })
       return
     }
 
-    /* 从隐藏态（选中项在 .side-foot 里）恢复时，起点是当前位置，
-       但透明度必须先提上来 —— 否则整段滑动都是透明的，看起来像没动。 */
+    /* When restoring from the hidden state (selected item in .side-foot), opacity must be raised first --
+       otherwise the entire slide is transparent and looks like nothing moved. */
     thumb.style.opacity = '1'
 
-    // 从当前位置出发，弹簧送到目标
-    const currentPos = isTop ? readTranslateX(thumb) : readTranslateY(thumb)
-    const currentSize = isTop ? thumb.offsetWidth || targetSize : thumb.offsetHeight || targetSize
-
-    const cancelPos = springTo(currentPos, targetPos, NAV_SPRING, (v) => {
-      thumb.style.transform = isTop
-        ? `translateX(${v.toFixed(2)}px)`
-        : `translateY(${v.toFixed(2)}px)`
-    })
-    const cancelSize = springTo(currentSize, targetSize, NAV_SPRING, (v) => {
-      if (isTop) thumb.style.width = `${v.toFixed(2)}px`
-      else thumb.style.height = `${v.toFixed(2)}px`
-    })
-
-    return () => {
-      cancelPos()
-      cancelSize()
-    }
-    // thumbReady 故意不进依赖：它只决定「首次直接到位」，选中变化时不重跑
+    /* Position and size are both left to CSS transitions (see .nav-thumb / .seg-thumb).
+     *
+     * This only writes target values into the DOM; the browser does interpolation. Compared
+     * with the previous frame-by-frame spring, two benefits:
+     *   1. Does not occupy the main thread -- a spring reads DOM, integrates, and writes back every frame,
+     *      which feels noticeably janky when clicking several nav items in a row;
+     *   2. No overshoot. A spring with damping 0.84 slightly crosses and bounces back,
+     *      which looks like a "jitter" on short moves.
+     *
+     * Duration and curve are defined in CSS (--nav-thumb-t / --nav-thumb-ease),
+     * keeping the same rhythm as other UI transitions. */
+    write(targetPos, targetSize)
+    return
+    // thumbReady is intentionally not in deps: it only decides "snap on first appearance", not rerun on selection change
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [variant, active])
+  }, [variant, active, settingsCategory])
 
-  /* 窗口尺寸变化时把底衬直接对齐，不做动画。
+  /* On window resize, align the backdrop directly without animation.
    *
-   * 尺寸变化不是「用户切换了选中项」，跟着弹一下只会显得卡。
-   * 两种形态都要处理：顶部标签的宽度会随窗口缩放重排，
-   * 侧边栏的高度会随字号档位变化。 */
-  useEffect(() => {
+   * Resize is not "user switched selection"; animating along looks laggy.
+   * Both forms must be handled: top tab widths reflow with window resize,
+   * sidebar height changes with font-size steps. */
+  useLayoutEffect(() => {
     const nav = navRef.current
     const thumb = thumbRef.current
     if (!nav || !thumb) return
 
     const isTop = variant === 'top'
-    const ro = new ResizeObserver(() => {
+
+    /* Top tabs center by the width "excluding the settings category": when the category text grows longer,
+       the left edge of the row stays put and only expands right, instead of pushing the whole row left. */
+    const pinSeg = () => {
+      if (!isTop) return
+      const row = nav.querySelector<HTMLElement>('.nav-row[data-view="settings"]')
+      const cat = row?.querySelector<HTMLElement>('.nav-row__cat')
+      if (!row || !cat) {
+        nav.style.transform = ''
+        return
+      }
+      const rowStyle = window.getComputedStyle(row)
+      const catStyle = window.getComputedStyle(cat)
+      const gap = Number.parseFloat(rowStyle.columnGap || rowStyle.gap || '0') || 0
+      const ml = Number.parseFloat(catStyle.marginLeft) || 0
+      const mr = Number.parseFloat(catStyle.marginRight) || 0
+      const navW = nav.getBoundingClientRect().width
+      const catW = cat.getBoundingClientRect().width
+      const base = navW - catW - ml - mr - gap * 2
+      if (base > 0) {
+        nav.style.transform = `translate(${(-base / 2).toFixed(2)}px, -50%)`
+      } else {
+        nav.style.transform = ''
+      }
+    }
+
+    const sync = () => {
+      pinSeg()
       const target = nav.querySelector<HTMLElement>('.nav-row.on')
       if (!target) return
       if (isTop) {
@@ -228,29 +247,48 @@ export default function NavList({
         thumb.style.transform = `translateY(${target.offsetTop}px)`
         thumb.style.height = `${target.offsetHeight}px`
       }
-    })
+    }
+
+    sync()
+    const ro = new ResizeObserver(sync)
     ro.observe(nav)
     return () => ro.disconnect()
   }, [variant])
 
-  // 顶部形态下「设置」的弹出菜单：
-  // 侧边栏收起后分类子项无处可去，改为从「设置」标签向下弹出。
-  //
-  // 用 portal 挂到 body 上，而不是留在 .seg 里：
-  //   1. .seg 有 transform（居中用的 translate），它会成为 position: fixed 的包含块，
-  //      浮层就只能相对标签定位，飞不出去；
-  //   2. .app-main 有 overflow: hidden，标题栏只有 46px 高，
-  //      任何从标题栏向下延伸的东西都会被整块裁掉。
-  // 挂到 body 上，这两层限制都不存在，浮层可以自由地盖在内容区之上。
-  const topMenuOpen = variant === 'top' && active === 'settings' && settingsOpen && !!settingsLabels
-  const [menuBox, setMenuBox] = useState<{ top: number; right: number } | null>(null)
+  /* During the width transition caused by settings category text switching, let the backdrop follow each
+     frame's width directly instead of adding another CSS transition, otherwise the backdrop lags visibly. */
+  useLayoutEffect(() => {
+    if (variant !== 'top') return
+    const nav = navRef.current
+    if (!nav) return
+    nav.dataset.catAnim = ''
+    const timer = window.setTimeout(() => {
+      delete nav.dataset.catAnim
+    }, 260)
+    return () => {
+      window.clearTimeout(timer)
+      delete nav.dataset.catAnim
+    }
+  }, [settingsCategory, variant])
 
-  // 浮层的进场 / 退场。收起时先播完退场动画再卸载，
-  // 与侧边栏里的 .side-sub 保持同一套节奏。
-  // 130 与 CSS 里 seg-menu-out 的时长一致。
+  // Settings popover menu in top form:
+  // once the sidebar is collapsed, category children have nowhere to go, so drop them down from the Settings tab.
+  //
+  // Mounted on body via portal instead of staying inside .seg:
+  //   1. .seg has a transform (translate for centering), which becomes the containing block for position: fixed,
+  //      so the popover could only position relative to the tab and could not escape;
+  //   2. .app-main has overflow: hidden and the title bar is only 46px tall,
+  //      anything extending downward from the title bar would be clipped entirely.
+  // Mounted on body, neither restriction exists and the popover can freely overlay the content area.
+  const topMenuOpen = variant === 'top' && active === 'settings' && settingsOpen && !!settingsLabels
+  const [menuBox, setMenuBox] = useState<{ top: number; left: number; width: number } | null>(null)
+
+  // Popover enter / exit. On close, play the exit animation before unmounting,
+  // keeping the same rhythm as .side-sub in the sidebar.
+  // 130 matches seg-menu-out duration in CSS.
   const menuPresence = usePresence(topMenuOpen, 130)
-  /* 退场期间 topMenuOpen 已经是 false，但浮层还在屏幕上 ——
-     位置必须沿用上一帧量到的值，否则 menuBox 被清空，浮层会跳到左上角。 */
+  /* During exit topMenuOpen is already false, but the popover is still on screen --
+     position must keep the last measured value, otherwise menuBox clears and the popover jumps to the top-left. */
   const menuVisible = menuPresence.mounted && !!menuBox
 
   useLayoutEffect(() => {
@@ -258,22 +296,45 @@ export default function NavList({
     const row = navRef.current?.querySelector<HTMLElement>('.nav-row[data-view="settings"]')
     if (!row) return
 
-    // 右边缘与「设置」标签对齐，下边缘贴着标题栏往下 6px。
-    // 用视口坐标（fixed），窗口缩放时重算。
+    // The popover keeps a fixed width equal to the widest category label and
+    // centers on the middle of the current Settings tab, so switching
+    // categories never resizes it while its center follows the tab.
     const place = () => {
       const b = row.getBoundingClientRect()
-      setMenuBox({
-        top: Math.round(b.bottom + 6),
-        right: Math.round(window.innerWidth - b.right),
-      })
+      const cat = row.querySelector<HTMLElement>('.nav-row__cat')
+      const catText = row.querySelector<HTMLElement>('.nav-row__cat-text')
+      let baseWidth = b.width
+      let maxWidth = b.width
+      if (cat && catText && settingsLabels) {
+        const catRectWidth = cat.getBoundingClientRect().width
+        baseWidth = Math.max(0, b.width - catRectWidth)
+        const previous = catText.textContent
+        let maxTextWidth = catText.getBoundingClientRect().width
+        for (const label of Object.values(settingsLabels)) {
+          catText.textContent = `· ${label}`
+          maxTextWidth = Math.max(maxTextWidth, catText.getBoundingClientRect().width)
+        }
+        catText.textContent = previous
+        maxWidth = Math.max(b.width, baseWidth + maxTextWidth)
+      }
+      const width = Math.ceil(maxWidth)
+      const centerX = b.left + b.width / 2
+      const maxLeft = Math.max(8, window.innerWidth - width - 8)
+      const left = Math.max(8, Math.min(Math.round(centerX - width / 2), maxLeft))
+      setMenuBox({ top: Math.round(b.bottom + 6), left, width })
     }
     place()
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
+    ro?.observe(row)
     window.addEventListener('resize', place)
-    return () => window.removeEventListener('resize', place)
-  }, [topMenuOpen, nav])
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', place)
+    }
+  }, [topMenuOpen, nav, settingsLabels])
 
-  // 点外部或按 Esc 收起。点导航标签本身交给 NavRow 的 onToggleExpanded 处理，
-  // 否则 pointerdown 先收起、click 又展开，菜单会闪一下又打开。
+  // Click outside or press Esc to close. Clicks on the nav tab itself are handled by NavRow's onToggleExpanded,
+  // otherwise pointerdown would close first and click would reopen, making the menu flash and open again.
   useEffect(() => {
     if (!topMenuOpen || !onToggleSettings) return
     const onDown = (e: PointerEvent) => {
@@ -300,19 +361,19 @@ export default function NavList({
       aria-label={label}
       data-variant={variant}
     >
-      {/* 选中底衬。两种形态都有，但走的轴不同：
-          顶部是横向滑动，侧边栏是纵向滑动。
+      {/* Selected backdrop. Present in both forms, but on different axes:
+          top slides horizontally, sidebar slides vertically.
 
-          位置、尺寸、透明度全部由下面那段 effect 命令式写入。
-          JSX 里**不写** opacity / transform：内联 style 每次 React
-          重渲染都会覆盖 DOM 上的直接赋值，那样底衬会被打回 0。 */}
+          Position, size, and opacity are all written imperatively by the effect below.
+          **Do not** write opacity / transform in JSX: inline style on every React
+          re-render overwrites the direct DOM assignment and resets the backdrop to 0. */}
       <i
         ref={thumbRef}
         className={variant === 'top' ? 'seg-thumb' : 'nav-thumb'}
         aria-hidden="true"
       />
-      {/* 主导航项。侧边栏形态下「设置」在末尾，由 Sidebar 的 .side-foot 渲染；
-          顶部标签形态是单行平铺，所以这里也要带上它。 */}
+      {/* Main navigation items. In sidebar form "Settings" is at the end, rendered by Sidebar's .side-foot;
+          top tab form is a single inline row, so it must be included here too. */}
       {[...navItemsList, ...(variant === 'top' ? [settings] : [])].map((item) =>
         item.id === 'settings' && variant === 'top' ? (
           <NavRow
@@ -320,19 +381,23 @@ export default function NavList({
             item={item}
             active={active}
             onSelect={onSelect}
-            variant="top"
             expandable
             expanded={settingsOpen}
             onToggleExpanded={onToggleSettings}
+            categoryLabel={
+              variant === 'top' && settingsCategory && settingsLabels
+                ? settingsLabels[settingsCategory]
+                : undefined
+            }
           />
         ) : (
-          <NavRow key={item.id} item={item} active={active} onSelect={onSelect} variant={variant} />
+          <NavRow key={item.id} item={item} active={active} onSelect={onSelect} />
         ),
       )}
 
-      {/* 分类浮层：与侧边栏里「子项从父项长出来」是同一个隐喻，
-          只是方向反过来 —— 顶部标签向下展开。
-          位置要等测量出来才渲染，否则第一帧会闪在视口左上角。 */}
+      {/* Category popover: same metaphor as "children grow out of the parent" in the sidebar,
+          just reversed -- the top tab expands downward.
+          Render only after measurement, otherwise the first frame flashes at the viewport's top-left. */}
       {menuVisible &&
         settingsLabels &&
         createPortal(
@@ -342,7 +407,11 @@ export default function NavList({
             data-state={menuPresence.state}
             role="menu"
             aria-label={nav.settings}
-            style={{ top: `${menuBox!.top}px`, right: `${menuBox!.right}px` }}
+            style={{
+              top: `${menuBox!.top}px`,
+              left: `${menuBox!.left}px`,
+              width: `${menuBox!.width}px`,
+            }}
           >
             {SETTINGS_ORDER.map((id) => {
               const Icon = SETTINGS_ICON[id]
@@ -356,8 +425,8 @@ export default function NavList({
                   className={`seg-menu__row${on ? ' on' : ''}`}
                   onClick={() => {
                   onSelectSettingsCategory?.(id)
-                  // 菜单选完就收起：浮层盖在内容上，留着会挡住刚切换过去的那一页。
-                  // 侧边栏里不收起，因为那边子项常驻、不遮挡任何东西。
+                  // Close the menu after selecting: the popover overlays content, and leaving it would cover the page just switched to.
+                  // It does not close in the sidebar because the sub-items are persistently shown there and cover nothing.
                   onToggleSettings?.()
                 }}
                 >
@@ -373,33 +442,56 @@ export default function NavList({
   )
 }
 
-/** 单个导航按钮，两种形态共用。 */
+/** Single navigation button, shared by both forms. */
 export function NavRow({
   item,
   active,
   onSelect,
-  variant = 'side',
   expandable,
   expanded,
   onToggleExpanded,
+  categoryLabel,
 }: {
   item: NavItem
   active: SectionId
   onSelect: (id: SectionId) => void
-  /** 渲染形态。决定是否挂 title：侧边栏里不挂，顶部标签里挂。 */
-  variant?: 'side' | 'top'
-  /** 该行有可展开的子项（目前只有「设置」）。 */
+  /** This row has expandable sub-items (currently only Settings). */
   expandable?: boolean
-  /** 子项当前是否展开。 */
+  /** Whether sub-items are currently expanded. */
   expanded?: boolean
   /**
-   * 再次点击已展开的父项时调用，用来收起子项。
-   * 不传就退回普通行为（点击只会选中，不会收起）。
+   * Called when clicking an expanded parent again, to collapse sub-items.
+   * If omitted, falls back to normal behavior (click only selects, never collapses).
    */
   onToggleExpanded?: () => void
+  /** When the top tab is selected, append the current settings category on the right (e.g. "·About"). */
+  categoryLabel?: string
 }) {
   const on = active === item.id
   const Icon = item.icon
+  const catTextRef = useRef<HTMLSpanElement>(null)
+  const [catWidth, setCatWidth] = useState(0)
+  const showCat = on && Boolean(categoryLabel)
+  const widthLabel = categoryLabel ?? ''
+
+  /* Measure the category label's actual width from the DOM: write the outer width in pixels so CSS
+     can transition width. */
+  useLayoutEffect(() => {
+    const el = catTextRef.current
+    if (!el) return
+    const measure = () => {
+      const previous = el.textContent
+      el.textContent = widthLabel ? `· ${widthLabel}` : ''
+      const next = Math.ceil(el.getBoundingClientRect().width)
+      el.textContent = previous
+      setCatWidth(next)
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [categoryLabel, widthLabel])
+
   return (
     <button
       type="button"
@@ -407,16 +499,14 @@ export function NavRow({
       data-view={item.id}
       aria-current={on ? 'page' : undefined}
       aria-expanded={expandable ? expanded : undefined}
-      /* 侧边栏里不挂 title：导航项的文字始终完整可见，悬停再弹一个
-         内容相同的系统气泡只是噪音。窗口拉窄时文字会被省略号截断，
-         但完整文字仍在 DOM 里，读屏软件读到的就是它 —— 不需要 aria-label 兜底。
-         顶部标签形态（收起态）保留 title：那里标签更窄、截断的概率高得多，
-         悬停补全信息是有用的。 */
-      title={variant === 'top' ? item.label : undefined}
+      /* No title: both forms (sidebar / top tabs) have their text in the DOM,
+         so popping a system tooltip with the same content on hover is just noise. When the window narrows it is
+         truncated with an ellipsis, but the full text remains in the DOM and screen readers read that --
+         no title or aria-label fallback needed. */
       onClick={() => {
-        // 已展开时再点一次是「收起」，不是「重新选中」。
-        // 判断依据是 expanded 而不是 on：分类切换后 on 仍为 true，
-        // 那时点父项应该保持展开。
+        // Clicking an already expanded parent collapses it, rather than "re-selecting".
+        // The criterion is expanded, not on: after switching category on is still true,
+        // and clicking the parent then should keep it expanded.
         if (expandable && expanded && onToggleExpanded) {
           onToggleExpanded()
           return
@@ -424,10 +514,10 @@ export function NavRow({
         onSelect(item.id)
       }}
     >
-      {/* 尺寸由 CSS 的 .nav-ic 控制。
-          不用 absoluteStrokeWidth：它会按 viewBox 比例放大线宽
-          （24/18 × 1.6 = 2.13），比原来的 1.6 粗。
-          iconClass 用于按项微调，比如 Crew 的翻转。 */}
+      {/* Size is controlled by CSS .nav-ic.
+          Do not use absoluteStrokeWidth: it scales stroke width by viewBox ratio
+          (24/18 × 1.6 = 2.13), thicker than the original 1.6.
+          iconClass is for per-item tweaks, e.g. Crew's flip. */}
       <Icon
         className={`nav-ic${item.iconClass ? ` ${item.iconClass}` : ''}`}
         size={18}
@@ -435,32 +525,23 @@ export function NavRow({
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      {/* 展开指示：收起时朝下（点开向上生长），展开时朝上。
-          只是视觉提示，点击由整行承担。 */}
+      {expandable ? (
+        <span
+          className="nav-row__cat"
+          data-open={showCat ? '' : undefined}
+          aria-hidden={!showCat || undefined}
+          style={{ width: showCat ? `${catWidth}px` : '0px' }}
+        >
+          <span ref={catTextRef} className="nav-row__cat-text">
+            {categoryLabel ? `· ${categoryLabel}` : ''}
+          </span>
+        </span>
+      ) : null}
+      {/* Expand indicator: points down when collapsed (grows upward when opened), up when expanded.
+          Visual hint only; clicking is handled by the whole row. */}
       {expandable && (
         <ChevronDown className="nav-chev" size={14} strokeWidth={1.8} aria-hidden="true" />
       )}
     </button>
   )
-}
-
-/** 读取元素当前的 translateX，用于弹簧的起始位置。 */
-function readTranslateX(el: HTMLElement): number {
-  const t = getComputedStyle(el).transform
-  if (!t || t === 'none') return el.offsetLeft
-  // matrix(a, b, c, d, tx, ty)
-  const m = t.match(/matrix\(([^)]+)\)/)
-  if (!m) return el.offsetLeft
-  const parts = m[1].split(',').map((s) => parseFloat(s.trim()))
-  return parts.length >= 6 ? parts[4] : el.offsetLeft
-}
-
-/** 读取元素当前的 translateY，用于纵向弹簧的起始位置（侧边栏形态）。 */
-function readTranslateY(el: HTMLElement): number {
-  const t = getComputedStyle(el).transform
-  if (!t || t === 'none') return el.offsetTop
-  const m = t.match(/matrix\(([^)]+)\)/)
-  if (!m) return el.offsetTop
-  const parts = m[1].split(',').map((s) => parseFloat(s.trim()))
-  return parts.length >= 6 ? parts[5] : el.offsetTop
 }

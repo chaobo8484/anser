@@ -25,7 +25,8 @@ tasks:
           DEV: '{{.DEV}}'
           EXTRA_TAGS: '{{.EXTRA_TAGS}}'
           OBFUSCATED: '{{.OBFUSCATED}}'
-          DEVTOOLS: '{{.DEVTOOLS}}'
+          # 显式传空串会覆盖掉 build:native 里的默认值，所以在这里先兜底。
+          DEVTOOLS: '{{.DEVTOOLS | default "true"}}'
           GARBLE_ARGS: '{{.GARBLE_ARGS}}'
     vars:
       # Default to CGO_ENABLED=0 if not explicitly set
@@ -61,8 +62,12 @@ tasks:
       BUILD_FLAGS: '{{if eq .DEV "true"}}{{if or .EXTRA_TAGS (eq .OBFUSCATED "true")}}-tags {{if eq .OBFUSCATED "true"}}wails_obfuscated{{if .EXTRA_TAGS}},{{end}}{{end}}{{.EXTRA_TAGS}} {{end}}-buildvcs=false -gcflags=all="-l"{{else}}-tags production{{if eq .OBFUSCATED "true"}},wails_obfuscated{{end}}{{if .EXTRA_TAGS}},{{.EXTRA_TAGS}}{{end}}{{if eq .DEVTOOLS "true"}},devtools{{end}} -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui"{{end}}'
       # DevTools 由构建标签在编译期决定（webview_window_windows_devtools.go
       # 与 _production.go 互斥），运行时设置 DevToolsEnabled 无效。
-      # 传 DEVTOOLS=true 构建才能启用 F12 / 右键检查。
-      DEVTOOLS: '{{.DEVTOOLS | default "false"}}'
+      #
+      # 默认开启：`production` 标签会把 enableDevTools 硬编码成 false，
+      # 于是 DevToolsEnabled 和 F12 绑定全部失效 —— 之前每次 `wails3 build`
+      # 出来的包都按不了 F12，就是因为漏了这个标签。
+      # 出正式安装包时显式传 DEVTOOLS=false。
+      DEVTOOLS: '{{.DEVTOOLS | default "true"}}'
     env:
       GOOS: windows
       CGO_ENABLED: '{{.CGO_ENABLED | default "0"}}'

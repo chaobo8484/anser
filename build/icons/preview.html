@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Anser icon previews</title>
+  <style>
+    :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, sans-serif; }
+    body { margin: 0; padding: 28px; background: #fafafa; color: #18181b; }
+    @media (prefers-color-scheme: dark) { body { background: #111113; color: #f4f4f5; } }
+    h1 { font-size: 16px; font-weight: 600; margin: 0 0 6px; }
+    p { margin: 0 0 22px; font-size: 12px; opacity: .62; }
+    .group { margin-bottom: 24px; }
+    .group h2 { font-size: 12px; font-weight: 600; margin: 0 0 12px; opacity: .72; }
+    .row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 18px; }
+    .card { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .card img { display: block; }
+    .tile { padding: 14px; border-radius: 12px; border: 1px solid rgb(0 0 0 / .08); background: #fff; }
+    .tile.dark { border-color: rgb(255 255 255 / .12); background: #18181b; }
+    figcaption { font-size: 11px; opacity: .68; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+    figcaption small { font-size: 10px; opacity: .7; text-transform: uppercase; letter-spacing: .06em; }
+  </style>
+</head>
+<body>
+  <h1>Anser icon — size-optimised SVG previews</h1>
+  <p>Small (≤24px), medium (32–48px), large (64px+) masters. Regenerate with <code>node build/icons/generate.js</code>.</p>
+  <section class="group">
+    <h2>Light surface · native size</h2>
+    <div class="row tile"><img src="./anser-16.svg" width="16" height="16" alt="Anser 16px" />
+      <img src="./anser-20.svg" width="20" height="20" alt="Anser 20px" />
+      <img src="./anser-24.svg" width="24" height="24" alt="Anser 24px" />
+      <img src="./anser-32.svg" width="32" height="32" alt="Anser 32px" />
+      <img src="./anser-40.svg" width="40" height="40" alt="Anser 40px" />
+      <img src="./anser-48.svg" width="48" height="48" alt="Anser 48px" />
+      <img src="./anser-64.svg" width="64" height="64" alt="Anser 64px" />
+      <img src="./anser-128.svg" width="128" height="128" alt="Anser 128px" />
+      <img src="./anser-256.svg" width="256" height="256" alt="Anser 256px" />
+      <img src="./anser-512.svg" width="512" height="512" alt="Anser 512px" />
+      <img src="./anser-1024.svg" width="1024" height="1024" alt="Anser 1024px" /></div>
+  </section>
+  <section class="group">
+    <h2>Dark surface · native size</h2>
+    <div class="row tile dark"><img src="./anser-16.svg" width="16" height="16" alt="Anser 16px" />
+      <img src="./anser-20.svg" width="20" height="20" alt="Anser 20px" />
+      <img src="./anser-24.svg" width="24" height="24" alt="Anser 24px" />
+      <img src="./anser-32.svg" width="32" height="32" alt="Anser 32px" />
+      <img src="./anser-40.svg" width="40" height="40" alt="Anser 40px" />
+      <img src="./anser-48.svg" width="48" height="48" alt="Anser 48px" />
+      <img src="./anser-64.svg" width="64" height="64" alt="Anser 64px" />
+      <img src="./anser-128.svg" width="128" height="128" alt="Anser 128px" />
+      <img src="./anser-256.svg" width="256" height="256" alt="Anser 256px" />
+      <img src="./anser-512.svg" width="512" height="512" alt="Anser 512px" />
+      <img src="./anser-1024.svg" width="1024" height="1024" alt="Anser 1024px" /></div>
+  </section>
+  <section class="group">
+    <h2>Labeled previews</h2>
+    <div class="row">      <figure class="card" data-tier="small">
+        <img src="./anser-16.svg" width="16" height="16" alt="Anser 16px" />
+        <figcaption>16px<small>small</small></figcaption>
+      </figure>
+      <figure class="card" data-tier="small">
+        <img src="./anser-20.svg" width="20" height="20" alt="Anser 20px" />
+        <figcaption>20px<small>small</small></figcaption>
+      </figure>
+      <figure class="card" data-tier="small">
+        <img src="./anser-24.svg" width="24" height="24" alt="Anser 24px" />
+        <figcaption>24px<small>small</small></figcaption>
+      </figure>
+      <figure class="card" data-tier="medium">
+        <img src="./anser-32.svg" width="32" height="32" alt="Anser 32px" />
+        <figcaption>32px<small>medium</small></figcaption>
+      </figure>
+      <figure class="card" data-tier="medium">
+        <img src="./anser-40.svg" width="40" height="40" alt="Anser 40px" />
+        <figcaption>40px<small>medium</small></figcaption>
+      </figure>
+      <figure class="card" data-tier="medium">
+        <img src="./anser-48.svg" width="48" height="48" alt="Anser 48px" />
+        <figcaption>48px<small>medium</small></figcaption>
+      </figure>
+      <figure class="card" data-tier="large">
+        <img src="./anser-64.svg" width="64" height="64" alt="Anser 64px" />
+        <figcaption>64px<small>large</small></figcaption>
+      </figure>
+      <figure class="card" data-tier="large">
+        <img src="./anser-128.svg" width="128" height="128" alt="Anser 128px" />
+        <figcaption>128px<small>large</small></figcaption>
+      </figure>
+      <figure class="card" data-tier="large">
+        <img src="./anser-256.svg" width="64" height="64" alt="Anser 256px" />
+        <figcaption>256px<small>large</small></figcaption>
+      </figure>
+      <figure class="card" data-tier="large">
+        <img src="./anser-512.svg" width="128" height="128" alt="Anser 512px" />
+        <figcaption>512px<small>large</small></figcaption>
+      </figure>
+      <figure class="card" data-tier="large">
+        <img src="./anser-1024.svg" width="256" height="256" alt="Anser 1024px" />
+        <figcaption>1024px<small>large</small></figcaption>
+      </figure></div>
+  </section>
+</body>
+</html>

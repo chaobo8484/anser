@@ -11,125 +11,362 @@ import (
 	"time"
 )
 
-// 运行器：把一个节点的生命周期跑完，并在过程中持续把状态推给前端。
+// Runner: completes a node's lifecycle and continuously pushes status to the frontend.
 //
-// 它只关心一个节点，不知道图的存在。这是有意的 —— 图（谁依赖谁、
-// 并行几个）是执行器的事，节点内部（起进程、收事件、算花费）是这里的事。
-// 两者分开之后，单节点可以独立测试，图也可以单独调。
+// It only cares about one node and knows nothing about the graph. This is deliberate -- the graph (who depends on whom,
+// how many run in parallel) belongs to the executor; node internals (starting processes, receiving events, computing cost) belong here.
+// With the two separated, a single node can be tested independently and the graph can be tuned separately.
 
-// RunState 是一个节点的运行时状态。字段名与前端 CrewAgent 对齐。
+// RunState is a node's runtime state. Field names align with the frontend CrewAgent.
 type RunState struct {
 	Status   string
 	Activity string
 	Tools    []CrewTool
-	Error    string
-	Cost     float64
-	// Context 是最近一次模型回合的输入 token 数，用来画上下文占用条。
-	// 分母用 ContextLimit（模型的窗口大小）。
-	Context      float64
+	// Subagents are subagents spawned by the model in this turn (including native ACP sub-sessions and
+	// tool calls like task/Agent/spawn_agent), in order of appearance.
+	Subagents []SubagentState
+	Error     string
+	Cost      float64
+	// Tokens is the cumulative model token total, used for run budget accounting.
+	Tokens int
+	// Timeline is the tool call log for this turn.
+	Timeline []CrewTimelineStep
+	// Context is the input token count of the latest model turn, used to draw the context usage bar.
+	// The denominator uses ContextLimit (the model's window size).
+	Context float64
+	// ContextUsed is the token count used in the current context window (raw value):
+	// the exact value comes from usage_update.used; before it arrives, it is a local real-time estimate.
+	// Even when the window size is unknown (ContextLimit is 0), used tokens can still be shown alone.
+	ContextUsed  int
 	ContextLimit int
-	Started      int64
-	Ended        int64
+	// Model is the model actually used in this turn. The agent may fall back to the
+	// default model when the requested model is unavailable; trust what the agent reports, avoiding a stale model/window size on the card.
+	Model string
+	// ContextEstimated means the current Context is estimated live from received content during the run;
+	// it switches back to false once the agent's exact usage_update arrives.
+	ContextEstimated bool
+	Started          int64
+	Ended            int64
 }
 
-// NodeRunner 跑一个节点。
+// NodeRunner runs a node.
 type NodeRunner struct {
 	Adapter Adapter
-	// OnUpdate 在状态变化时被调用。由调用方保证串行（运行器内部已加锁）。
+	// OnUpdate is called when state changes. Serial calls are guaranteed by the caller (the runner locks internally).
 	OnUpdate func(RunState)
-	// ContextLimit 是上下文窗口大小，用于计算占用比例。
+	// ContextLimit is the context window size, used to compute usage ratio.
 	ContextLimit int
+	// InitialContext is the usage ratio carried over from the previous turn: used right after a new turn starts
+	// and before any usage event arrives, to avoid the context bar flashing back to 0% during the run.
+	InitialContext float64
 }
 
-// Run 执行一个节点直到结束。
+// Run executes a node until it finishes.
 //
-// 返回的 error 表示这一轮失败；ctx 取消导致的失败会返回 ctx.Err()，
-// 调用方据此区分「用户停的」和「自己坏的」。
+// The returned error means this turn failed; failure caused by ctx cancellation returns ctx.Err(),
+// so callers can distinguish "stopped by the user" from "it broke by itself".
 func (r *NodeRunner) Run(ctx context.Context, spec Spec) error {
 	started := time.Now().UnixMilli()
-	limit := r.ContextLimit
+	initialLimit := r.ContextLimit
+	limit := initialLimit
 	if limit == 0 {
+		// Internally use 200k as a fallback denominator for the ratio (the Context field in old data keeps this meaning);
+		// it is not written to ContextLimit reported to the frontend; the frontend draws no progress bar when the window
+		// is unknown and uses ContextUsed to show the real/estimated used token count.
 		limit = 200_000
 	}
 
 	st := RunState{
 		Status:       "active",
 		Activity:     "启动中",
-		ContextLimit: limit,
+		Context:      r.InitialContext,
+		ContextLimit: initialLimit,
 		Started:      started,
 	}
 	var mu sync.Mutex
-	push := func() {
+	sawContext := false
+	// Real-time context usage estimate during the run: the agent often reports exact
+	// usage_update only at the end of the turn; meanwhile count prompt, streaming text/thinking, tool input and results
+	// into the estimate, then replace it when the exact value arrives.
+	estimatedUsed := estimateTokens(spec.Prompt)
+	if r.InitialContext > 0 && initialLimit > 0 {
+		if prev := int(r.InitialContext * float64(initialLimit)); prev > estimatedUsed {
+			estimatedUsed = prev
+		}
+	}
+	if estimatedUsed > 0 {
+		st.ContextUsed = estimatedUsed
+		st.ContextEstimated = true
+		if initialLimit > 0 && r.InitialContext == 0 {
+			st.Context = contextFraction(estimatedUsed, limit)
+		}
+	}
+	toolTokens := map[string]int{}
+	addEstimate := func(tokens int) {
+		if tokens <= 0 {
+			return
+		}
+		mu.Lock()
+		estimatedUsed += tokens
+		st.ContextUsed = estimatedUsed
+		st.Context = contextFraction(estimatedUsed, limit)
+		st.ContextEstimated = true
+		mu.Unlock()
+	}
+	addToolEstimate := func(tc *ToolCall) {
+		if tc == nil || tc.ContextText == "" {
+			return
+		}
+		tokens := estimateTokens(tc.ContextText)
+		if tokens <= 0 {
+			return
+		}
+		key := tc.ID
+		if key == "" {
+			key = tc.Name + "|" + tc.Title
+		}
+		if tc.Done {
+			key += ":out"
+		} else {
+			key += ":in"
+		}
+		mu.Lock()
+		prev := toolTokens[key]
+		if tokens > prev {
+			toolTokens[key] = tokens
+			estimatedUsed += tokens - prev
+			st.ContextUsed = estimatedUsed
+			st.Context = contextFraction(estimatedUsed, limit)
+			st.ContextEstimated = true
+		}
+		mu.Unlock()
+	}
+	// When multiple nodes run in parallel, each node keeps receiving streaming text/tool events; pushing
+	// the full state upstream for every event makes the whole Crew tree snapshot, serialize, and redraw repeatedly;
+	// the more nodes, the slower it gets. So pushes for a single node are throttled (~10/second), with a trailing
+	// flush: when there have been no new events for a while, the last change is still pushed after the window ends.
+	const updateInterval = 100 * time.Millisecond
+	lastPush := time.Time{}
+	timer := time.NewTimer(updateInterval)
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	var timerC <-chan time.Time
+	pendingPush := false
+	flushNow := func() {
+		pendingPush = false
+		if timerC != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timerC = nil
+		}
+		lastPush = time.Now()
 		mu.Lock()
 		snapshot := st
-		// Tools 是切片，快照时复制一份，避免调用方读到正在被改的底层数组。
+		// Tools is a slice; copy it for the snapshot so callers do not read the underlying array while it is being modified.
 		snapshot.Tools = append([]CrewTool(nil), st.Tools...)
+		snapshot.Subagents = append([]SubagentState(nil), st.Subagents...)
+		snapshot.Timeline = append([]CrewTimelineStep(nil), st.Timeline...)
 		mu.Unlock()
 		if r.OnUpdate != nil {
 			r.OnUpdate(snapshot)
 		}
 	}
-	push()
+	requestPush := func() {
+		if pendingPush {
+			return
+		}
+		elapsed := time.Since(lastPush)
+		if lastPush.IsZero() || elapsed >= updateInterval {
+			flushNow()
+			return
+		}
+		pendingPush = true
+		timer.Reset(updateInterval - elapsed)
+		timerC = timer.C
+	}
+	requestPush()
 
 	events := make(chan Event, 64)
-	// 适配器在独立 goroutine 里跑，主 goroutine 消费事件。
-	// 这样事件堆积时不会阻塞子进程的 stdout 读取。
+	// The adapter runs in its own goroutine while the main goroutine consumes events.
+	// This way event buildup does not block reading the child process's stdout.
 	errCh := make(chan error, 1)
 	go func() {
 		defer close(events)
 		errCh <- r.Adapter.Run(ctx, spec, events)
 	}()
 
-	for ev := range events {
-		switch ev.Kind {
-		case EventText:
-			// 助手文本：取第一行当活动描述，太长就截断。
-			// 卡片上只有一行，完整内容在详情面板里。
-			mu.Lock()
-			st.Activity = firstLine(ev.Text)
-			mu.Unlock()
-			push()
-
-		case EventTool:
-			if ev.Tool == nil {
-				break
+loop:
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				break loop
 			}
-			mu.Lock()
-			// 活动描述跟着工具走：用户看到的应该是「正在写 cart.ts」，
-			// 而不是模型的旁白。
-			st.Activity = toolActivity(ev.Tool)
-			// 工具列表维护成「当前这一轮用过的工具」，去重。
-			// active 标记最近一次还没结束的调用。
-			st.Tools = upsertTool(st.Tools, ev.Tool)
-			mu.Unlock()
-			push()
+			switch ev.Kind {
+			case EventText:
+				// Assistant text is only used to estimate context usage; it is no longer written to the activity description.
+				// The activity line shows only tool actions and run status, to avoid rendering model output or prompt snippets on the card.
+				addEstimate(estimateTokens(ev.Text))
+				requestPush()
 
-		case EventStep:
-			if ev.Usage == nil {
-				break
-			}
-			mu.Lock()
-			st.Cost += ev.Usage.Cost
-			// 上下文占用 = 本次输入的 token 数（含缓存读取）。
-			// 缓存命中的部分仍然占窗口，所以要算进去。
-			used := ev.Usage.Input + ev.Usage.CacheRead
-			if used > 0 {
-				st.Context = float64(used) / float64(limit)
-				if st.Context > 1 {
-					st.Context = 1
+			case EventThinking:
+				// Reasoning text also counts toward context; only update usage, not the activity description.
+				addEstimate(estimateTokens(ev.Text))
+				requestPush()
+
+			case EventTool:
+				if ev.Tool == nil {
+					break
 				}
+				if ev.Tool.IsSubagent {
+					// For agents without native sub-sessions (like OpenCode): map task/Agent tool
+					// calls to a subagent card instead of treating them as regular tools.
+					now := time.Now().UnixMilli()
+					name := subagentToolDisplayName(ev.Tool)
+					activity := "委派子代理：" + name
+					if ev.Tool.Done {
+						if ev.Tool.OK {
+							activity = "子代理已完成：" + name
+						} else {
+							activity = "子代理失败：" + name
+						}
+					}
+					mu.Lock()
+					st.Subagents = upsertToolSubagent(st.Subagents, ev.Tool, now)
+					st.Timeline = appendCrewTimeline(st.Timeline, ev.Tool, activity, now)
+					st.Activity = activity
+					mu.Unlock()
+					requestPush()
+					break
+				}
+				addToolEstimate(ev.Tool)
+				activity := crewToolActivity(ev.Tool, spec.Workdir)
+				now := time.Now().UnixMilli()
+				mu.Lock()
+				// Activity follows the tool: the user should see "writing cart.ts",
+				// not the model's narration.
+				st.Activity = activity
+				st.Timeline = appendCrewTimeline(st.Timeline, ev.Tool, activity, now)
+				// The tool list is maintained as "tools used in this turn", deduplicated.
+				// active marks the most recent unfinished call.
+				st.Tools = upsertTool(st.Tools, ev.Tool)
+				// MCP / plugin calls are recorded separately on the same line, so the card footer can show their own icons.
+				st.Tools = upsertPluginTools(st.Tools, ev.Tool.Plugins, !ev.Tool.Done)
+				mu.Unlock()
+				requestPush()
+
+			case EventSubagent:
+				if ev.Subagent == nil {
+					break
+				}
+				now := time.Now().UnixMilli()
+				mu.Lock()
+				st.Subagents = applyNativeSubagent(st.Subagents, ev.Subagent, now)
+				mu.Unlock()
+				requestPush()
+
+			case EventStep:
+				if ev.Usage == nil {
+					break
+				}
+				mu.Lock()
+				st.Cost += ev.Usage.Cost
+				if !ev.Usage.HasContext {
+					// Only whole-turn/single-step usage accumulates into total tokens; usage_update is a window snapshot,
+					// accumulating it repeatedly would double-count.
+					total := ev.Usage.Total
+					if total <= 0 {
+						total = ev.Usage.Input + ev.Usage.Output + ev.Usage.Reasoning
+					}
+					if total > 0 {
+						st.Tokens += total
+					}
+				}
+				if ev.Usage.Model != "" {
+					st.Model = ev.Usage.Model
+				}
+				// If the agent reports the window size for the current model, use the real value instead of the fixed
+				// 200k fallback -- different models differ greatly in context size.
+				if ev.Usage.ContextLimit > 0 {
+					limit = ev.Usage.ContextLimit
+					st.ContextLimit = limit
+				}
+				if ev.Usage.HasContext {
+					// usage_update's used is the current window usage; use it directly as the context ratio.
+					sawContext = true
+					estimatedUsed = ev.Usage.ContextUsed
+					st.ContextUsed = estimatedUsed
+					st.Context = contextFraction(ev.Usage.ContextUsed, limit)
+					st.ContextEstimated = false
+				} else if !sawContext {
+					// Only adapters without usage_update fall back to accumulated input estimation; for
+					// ACP, the usage returned by the final session/prompt is whole-turn cumulative (multiple
+					// tool calls add up) and must not overwrite the real window usage just reported.
+					used := ev.Usage.Input + ev.Usage.CacheRead
+					if used > 0 {
+						estimatedUsed = used
+						st.ContextUsed = used
+						st.Context = contextFraction(used, limit)
+						st.ContextEstimated = false
+					}
+				}
+				mu.Unlock()
+				requestPush()
 			}
-			mu.Unlock()
-			push()
+
+		case <-timerC:
+			timerC = nil
+			if pendingPush {
+				flushNow()
+			}
 		}
 	}
+	if timerC != nil {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timerC = nil
+	}
 
-	// 等适配器返回，拿到真正的错误（如果有）。
+	// Wait for the adapter to return and get the real error (if any).
 	runErr := <-errCh
 	ended := time.Now().UnixMilli()
 
 	mu.Lock()
 	st.Ended = ended
+	// Subagents that never reached a terminal state when the parent turn ends must not stay "running" forever:
+	// normal completion marks them done; cancellation/failure marks them stopped or interrupted.
+	for i := range st.Subagents {
+		sa := &st.Subagents[i]
+		if isTerminalSubagentStatus(sa.Status) {
+			continue
+		}
+		switch {
+		case ctx.Err() != nil:
+			sa.Status = "stopped"
+			sa.Activity = "已停止"
+		case runErr != nil:
+			sa.Status = "failed"
+			sa.Activity = "已中断"
+		default:
+			sa.Status = "done"
+			sa.Activity = "已完成"
+		}
+		if sa.Ended == 0 {
+			sa.Ended = ended
+		}
+	}
 	if runErr != nil {
 		st.Status = "failed"
 		st.Error = runErr.Error()
@@ -139,12 +376,45 @@ func (r *NodeRunner) Run(ctx context.Context, spec Spec) error {
 		st.Activity = "已完成"
 	}
 	mu.Unlock()
-	push()
+	flushNow()
 
 	return runErr
 }
 
-// firstLine 取第一行非空文本，并按卡片宽度截断。
+// estimateTokens roughly estimates how many tokens a text uses: CJK characters ~1 token/char,
+// ASCII ~4 chars/token. Used only for live display before the agent reports exact usage.
+func estimateTokens(text string) int {
+	if text == "" {
+		return 0
+	}
+	wide, ascii := 0, 0
+	for _, r := range text {
+		if r >= 0x2e80 {
+			wide++
+		} else {
+			ascii++
+		}
+	}
+	tokens := wide + (ascii+3)/4
+	if tokens == 0 {
+		return 1
+	}
+	return tokens
+}
+
+// contextFraction converts used tokens into a 0..1 ratio.
+func contextFraction(used, limit int) float64 {
+	if used <= 0 || limit <= 0 {
+		return 0
+	}
+	frac := float64(used) / float64(limit)
+	if frac > 1 {
+		frac = 1
+	}
+	return frac
+}
+
+// firstLine takes the first non-empty line and truncates to the card width.
 func firstLine(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
@@ -158,29 +428,177 @@ func firstLine(s string) string {
 	return s
 }
 
-// toolActivity 把一次工具调用翻译成一句人话。
+// toolActivity turns a tool call into a human-readable phrase.
+//
+// Only take basename for tools whose argument is a path. shell's detail is the command line,
+// taking basename would reduce it to a dot -- `go test ./...` becomes `...`,
+// losing all information. So decide whether to shorten based on the tool name.
+// displayToolPath converts a tool target path to a path relative to the workspace; paths outside
+// the workspace are kept as-is (the activity line has a title tooltip for the full text), no longer truncating to just a filename and hiding what was read.
+func displayToolPath(path, workdir string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	clean := filepath.Clean(path)
+	if workdir != "" && filepath.IsAbs(clean) {
+		wd := filepath.Clean(workdir)
+		if rel, err := filepath.Rel(wd, clean); err == nil {
+			if rel == "." {
+				return ""
+			}
+			if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+				return filepath.ToSlash(rel)
+			}
+		}
+	}
+	return filepath.ToSlash(clean)
+}
+
+// crewToolActivity is the tool action copy dedicated to the Crew card activity line.
+//
+// The activity line must clearly state "what was done, to which file/dir, what was searched, what command was run,
+// which MCP/plugin capability was called", rather than leaving a vague verb. Paths are shown relative to the workspace
+// so it is clear which project file is meant; long text is elided by the card while the full text is kept in title.
+func crewToolActivity(t *ToolCall, workdir string) string {
+	if t == nil {
+		return "调用工具"
+	}
+	name := strings.ToLower(strings.TrimSpace(t.Name))
+	if name == "" || name == "tool" {
+		name = strings.ToLower(strings.TrimSpace(t.Title))
+	}
+	path := displayToolPath(t.Path, workdir)
+	if path == "" {
+		path = displayToolPath(t.Detail, workdir)
+	}
+	pattern := strings.TrimSpace(t.Pattern)
+	command := strings.Join(strings.Fields(t.Command), " ")
+	url := strings.TrimSpace(t.URL)
+
+	switch name {
+	case "read":
+		if path != "" {
+			return "读取 " + path
+		}
+		return "读取文件"
+	case "write":
+		if path != "" {
+			return "写入 " + path
+		}
+		return "写入文件"
+	case "edit", "patch", "multiedit", "apply_patch":
+		if path != "" {
+			return "修改 " + path
+		}
+		return "修改文件"
+	case "grep", "search":
+		target := path
+		if target == "" {
+			target = "工作区"
+		}
+		if pattern != "" {
+			return truncateRunes(fmt.Sprintf("在 %s 搜索 %q", target, pattern), 140)
+		}
+		return "搜索 " + target
+	case "glob":
+		target := path
+		if target == "" {
+			target = "工作区"
+		}
+		if pattern != "" {
+			return truncateRunes(fmt.Sprintf("在 %s 查找 %s", target, pattern), 140)
+		}
+		return "查找 " + target
+	case "shell", "bash":
+		if command != "" {
+			return truncateRunes("执行命令 "+command, 140)
+		}
+		return "执行命令"
+	case "webfetch", "fetch":
+		if url != "" {
+			return truncateRunes("抓取 "+url, 140)
+		}
+		return "抓取网页"
+	case "websearch":
+		if pattern != "" {
+			return truncateRunes(fmt.Sprintf("搜索 %q", pattern), 140)
+		}
+		return "搜索网页"
+	case "execute":
+		if len(t.Actions) > 0 {
+			return truncateRunes("调用 "+strings.Join(t.Actions, "、"), 140)
+		}
+		if len(t.Plugins) > 0 {
+			return truncateRunes("调用 "+strings.Join(t.Plugins, "、"), 140)
+		}
+		if t.Title != "" && !strings.EqualFold(t.Title, "execute") {
+			return truncateRunes("调用 "+t.Title, 140)
+		}
+		return "执行代码"
+	}
+
+	if len(t.Actions) > 0 {
+		return truncateRunes("调用 "+strings.Join(t.Actions, "、"), 140)
+	}
+	if len(t.Plugins) > 0 {
+		return truncateRunes("调用 "+strings.Join(t.Plugins, "、"), 140)
+	}
+	label := strings.TrimSpace(t.Title)
+	if label == "" || strings.EqualFold(label, strings.TrimSpace(t.Name)) {
+		label = strings.TrimSpace(t.Name)
+	}
+	if label == "" || strings.EqualFold(label, "other") {
+		label = "工具"
+	}
+	if path != "" {
+		return truncateRunes("调用 "+label+" "+path, 140)
+	}
+	if pattern != "" {
+		return truncateRunes(fmt.Sprintf("调用 %s %q", label, pattern), 140)
+	}
+	return truncateRunes("调用 "+label, 140)
+}
+
 func toolActivity(t *ToolCall) string {
 	verb := map[string]string{
 		"read": "读取", "write": "写入", "edit": "修改", "patch": "修改",
-		"shell": "执行", "bash": "执行", "grep": "搜索", "glob": "查找",
-		"webfetch": "抓取", "fetch": "抓取",
-	}[t.Name]
+		"multiedit": "修改", "apply_patch": "修改",
+		"shell": "执行", "bash": "执行", "execute": "执行",
+		"grep": "搜索", "search": "搜索", "glob": "查找",
+		"webfetch": "抓取", "fetch": "抓取", "websearch": "搜索",
+	}[strings.ToLower(strings.TrimSpace(t.Name))]
 	if verb == "" {
 		verb = "调用 " + t.Name
 	}
-	if t.Detail != "" {
-		return verb + " " + filepath.Base(t.Detail)
+
+	// For these tools the first argument is a path; shortening to the filename is enough:
+	// a full path (D:\AAA_Dev\anser\frontend\src\Chat.tsx) would squeeze out the verb on one line,
+	// while the user at this moment only cares "which file is being touched".
+	pathish := map[string]bool{
+		"read": true, "write": true, "edit": true, "patch": true,
+	}
+	detail := t.Detail
+	if detail != "" && pathish[t.Name] {
+		detail = filepath.Base(detail)
+	}
+
+	// The command line may be long (quotes, pipes, multiple args). Truncate rather than drop --
+	// the first 60 characters are enough to see what it is doing.
+	if detail != "" {
+		detail = truncateRunes(detail, 60)
+		return verb + " " + detail
 	}
 	if t.Title != "" {
-		return verb + " " + t.Title
+		return verb + " " + truncateRunes(t.Title, 60)
 	}
 	return verb
 }
 
-// upsertTool 把一次调用并进工具列表：同名工具只保留一条，
-// 用 active 标记它当前是否正在执行。
+// upsertTool merges a call into the tool list: keep only one entry per tool name,
+// active marks whether it is currently executing.
 func upsertTool(list []CrewTool, t *ToolCall) []CrewTool {
-	// 先把所有工具的 active 清掉 —— 同一时刻只有一个工具在跑。
+	// First clear active on all tools -- only one tool runs at a time.
 	for i := range list {
 		list[i].Active = false
 	}
@@ -193,87 +611,126 @@ func upsertTool(list []CrewTool, t *ToolCall) []CrewTool {
 	return append(list, CrewTool{Name: t.Name, Active: !t.Done})
 }
 
-/* ------------------------------------------------------------------ */
-/* 工作区                                                              */
-/* ------------------------------------------------------------------ */
-
-// Workspace 是一个节点独占的工作目录。
-//
-// 每个节点一个 git worktree，理由是并行：两个 agent 同时改同一个
-// checkout 会互相踩，而且分不清谁改了什么。worktree 让每个节点
-// 有一个独立的、可独立 diff 和丢弃的目录。
-type Workspace struct {
-	// Dir 是这个节点的工作目录。
-	Dir string
-	// Branch 是它所在的临时分支。
-	Branch string
-	// root 是主仓库，用于清理。
-	root string
+// upsertPluginTools merges MCP / plugin names used in this tool call into the tool list.
+// They are only used for the brand/capability icons in the card footer, not for activity text or context estimation.
+func upsertPluginTools(list []CrewTool, plugins []string, active bool) []CrewTool {
+	for _, raw := range plugins {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		found := -1
+		for i := range list {
+			if list[i].Name == name {
+				found = i
+				break
+			}
+		}
+		if found >= 0 {
+			if list[found].Source == "" {
+				list[found].Source = "plugin"
+			}
+			if active {
+				list[found].Active = true
+			}
+			continue
+		}
+		source := "plugin"
+		if strings.HasPrefix(strings.ToLower(name), "mcp") {
+			source = "mcp"
+		}
+		list = append(list, CrewTool{Name: name, Active: active, Source: source})
+	}
+	return list
 }
 
-// NewWorkspace 为一个节点准备独立工作区。
+/* ------------------------------------------------------------------ */
+/* Workspace                                                          */
+/* ------------------------------------------------------------------ */
+
+// Workspace is a working directory exclusive to one node.
 //
-// 优先用 git worktree（并行安全、可丢弃）；仓库不是 git 时退化成
-// 普通目录拷贝 —— 让 crew 在没有 git 的目录里也能跑，只是失去隔离。
+// Each node gets its own git worktree because of parallelism: two agents modifying the same
+// checkout at once step on each other, and it is impossible to tell who changed what. A worktree gives each node
+// an independent directory that can be diffed and discarded separately.
+type Workspace struct {
+	// Dir is this node's working directory.
+	Dir string
+	// Branch is the temporary branch it lives on.
+	Branch string
+	// root is the main repo, used for cleanup.
+	root string
+	// Base is the commit hash of the main repo's HEAD when the worktree was created; used to compute files changed on this branch.
+	Base string
+}
+
+// NewWorkspace prepares an independent workspace for a node.
 //
-// 建好之后会把 gitignored 的本地文件复制进去。这一步不能省：
-// worktree 从 tracked 文件创建，`.env.local`、本地证书、生成的配置
-// 都不会带过去。并行跑起来会因为缺配置而失败，而错误信息
-// 完全不指向真正原因（表现为「命令找不到」「连接被拒」之类）。
+// Prefer git worktree (parallel-safe, discardable); when the repo is not git, fall back to
+// plain directory copying -- so crew can run in non-git directories, just without isolation.
+//
+// After creation it copies gitignored local files in. This step is essential:
+// worktrees are created from tracked files, so `.env.local`, local certificates, and generated configs
+// are not carried over. Parallel runs then fail from missing config, and the error message
+// does not point at the real cause (it looks like "command not found" or "connection refused").
 func NewWorkspace(repoRoot, runID, nodeID string) (*Workspace, error) {
 	base := filepath.Join(repoRoot, ".anser", "runs", runID, "ws", nodeID)
 	if err := os.MkdirAll(filepath.Dir(base), 0o755); err != nil {
 		return nil, fmt.Errorf("workspace: %w", err)
 	}
 
-	// 是 git 仓库且已经有提交，才能用 worktree。
+	// Can use worktree only when it is a git repo and already has a commit.
 	if canUseWorktree(repoRoot) {
 		branch := "anser/" + runID + "/" + nodeID
-		// 目录已存在说明这是重跑（超时、崩溃后重试）。
-		// 先清掉：`git worktree add` 在目录存在时会直接失败，
-		// 而这个失败会让重试永远不可能成功 —— 节点看起来「一跑就挂」。
+		// If the directory exists, this is a rerun (retry after timeout or crash).
+		// Clear it first: `git worktree add` fails outright when the directory exists,
+		// and that failure would make retries never succeed -- the node appears to "die on every run".
 		//
-		// 用 worktree remove 而不是 os.RemoveAll：前者会同时清掉
-		// .git/worktrees 里的注册项，否则主仓库会累积一堆
-		// 指向已删目录的僵尸 worktree。
+		// Use worktree remove instead of os.RemoveAll: the former also clears
+		// the registration entry in .git/worktrees; otherwise the main repo accumulates
+		// zombie worktrees pointing at deleted directories.
 		if _, err := os.Stat(base); err == nil {
 			rm := exec.Command("git", "worktree", "remove", "--force", base)
 			rm.Dir = repoRoot
+			hideWindow(rm)
 			if out, rmErr := rm.CombinedOutput(); rmErr != nil {
-				// 可能它根本不是 worktree（残留的普通目录），
-				// 那就直接删。这一步失败才真的算错误。
+				// It may not even be a worktree (a leftover plain directory),
+				// then just delete it. Only failure of this step is a real error.
 				if err := os.RemoveAll(base); err != nil {
 					return nil, fmt.Errorf("workspace: 清理旧工作区 %s: %s: %w",
 						base, strings.TrimSpace(string(out)), err)
 				}
 			}
-			// 注册项可能还在（worktree remove 成功但目录被外部删过），
-			// prune 是幂等的，多调一次没有代价。
+			// The registration may still exist (worktree remove succeeded but the directory was deleted externally);
+			// prune is idempotent, so calling it once more is free.
 			prune := exec.Command("git", "worktree", "prune")
 			prune.Dir = repoRoot
+			hideWindow(prune)
 			_ = prune.Run()
 		}
 
-		// -B 覆盖同名分支：重跑同一个节点时不该因为分支已存在而失败。
+		// -B overwrites a same-named branch: rerunning the same node should not fail because the branch already exists.
+		baseSHA, _ := gitIn(repoRoot, "rev-parse", "HEAD")
 		cmd := exec.Command("git", "worktree", "add", "-B", branch, base, "HEAD")
 		cmd.Dir = repoRoot
+		hideWindow(cmd)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("workspace: git worktree: %s: %w", strings.TrimSpace(string(out)), err)
 		}
-		w := &Workspace{Dir: base, Branch: branch, root: repoRoot}
-		// 复制本地文件。失败不致命 —— 有些项目根本不需要，
-		// 而把它当致命错误会让「没配 .worktreeinclude」变成启动失败。
+		w := &Workspace{Dir: base, Branch: branch, root: repoRoot, Base: strings.TrimSpace(baseSHA)}
+		// Copy local files. Failure is non-fatal -- some projects do not need this at all,
+		// and treating it as fatal would turn "no .worktreeinclude configured" into a startup failure.
 		if err := w.copyIgnoredFiles(); err != nil {
 			return nil, fmt.Errorf("workspace: 复制本地文件: %w", err)
 		}
 		return w, nil
 	}
 
-	// 不是 git：普通目录。
+	// Not git: plain directory.
 	//
-	// 同样要清空旧内容。残留文件会造成更隐蔽的错误：
-	// 上一轮写的产物还在，HasAll 检查会通过，于是节点「成功」
-	// 却什么也没产出 —— 这种假成功比直接失败难查得多。
+	// Also clear old contents. Stale files cause subtler errors:
+	// artifacts written in the previous turn are still there, the HasAll check passes, so the node "succeeds"
+	// without producing anything -- this kind of false success is much harder to debug than a plain failure.
 	if err := os.RemoveAll(base); err != nil {
 		return nil, fmt.Errorf("workspace: 清理旧目录: %w", err)
 	}
@@ -281,15 +738,15 @@ func NewWorkspace(repoRoot, runID, nodeID string) (*Workspace, error) {
 		return nil, fmt.Errorf("workspace: %w", err)
 	}
 
-	// 必须把项目文件拷进来。
+	// Project files must be copied in.
 	//
-	// 这一点曾经漏掉，后果比想象中严重：工作区是个空目录，
-	// agent 看不到 go.mod、package.json、现有源码 —— 它只能
-	// 凭 prompt 凭空写代码。于是「实现一个功能」变成「在一个
-	// 空白目录里造一个孤立文件」，既没法编译也没法集成。
+	// This was once missed and the consequence was worse than expected: the workspace is an empty directory,
+	// the agent sees no go.mod, package.json, or existing source -- it can only write code from the prompt out of thin air.
+	// So "implement a feature" becomes "create an isolated file in an
+	// empty directory", neither compilable nor integrable.
 	//
-	// 而这个问题在 git 仓库里完全看不到（worktree 自带 tracked
-	// 文件），所以只在非 git 项目里出现，很容易漏测。
+	// And this problem is invisible in git repos (worktrees carry tracked
+	// files), so it only appears in non-git projects and is easily missed in testing.
 	w := &Workspace{Dir: base, root: repoRoot}
 	if err := w.copyProjectFiles(); err != nil {
 		return nil, fmt.Errorf("workspace: 复制项目文件: %w", err)
@@ -297,16 +754,16 @@ func NewWorkspace(repoRoot, runID, nodeID string) (*Workspace, error) {
 	return w, nil
 }
 
-// copyProjectFiles 把主目录的项目文件复制进工作区（仅非 git 路径用）。
+// copyProjectFiles copies the main directory's project files into the workspace (non-git path only).
 //
-// 跳过三类：
-//   - `.git`：没必要，而且巨大
-//   - `.anser`：运行产物自己，复制进去会递归膨胀
-//   - `node_modules`、`vendor` 这类依赖目录：几十万文件，
-//     复制耗时远超收益。让 agent 自己 install。
+// Skips three kinds:
+//   - `.git`: unnecessary and huge
+//   - `.anser`: run artifacts themselves; copying recursively bloats
+//   - dependency dirs like `node_modules`, `vendor`: hundreds of thousands of files,
+//     copying costs far more than it gains. Let the agent install them itself.
 //
-// 这是「够用」而不是「完整」：真要精确控制，项目应该用 git
-// （worktree 天然只带 tracked 文件）。
+// This is "good enough", not "complete": for precise control, the project should use git
+// (worktrees naturally carry only tracked files).
 func (w *Workspace) copyProjectFiles() error {
 	if w == nil || w.root == "" || w.Dir == "" {
 		return nil
@@ -327,7 +784,7 @@ func (w *Workspace) copyProjectFiles() error {
 
 	return filepath.Walk(w.root, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
-			// 单个文件读不到不算致命：权限问题或正在被删。
+			// Failing to read a single file is non-fatal: permissions or being deleted concurrently.
 			return nil
 		}
 		rel, relErr := filepath.Rel(w.root, p)
@@ -341,8 +798,8 @@ func (w *Workspace) copyProjectFiles() error {
 			return nil
 		}
 
-		// 只复制普通文件。符号链接跳过 —— 复制它们可能
-		// 指向工作区外，也可能形成环。
+		// Copy regular files only. Skip symlinks -- copying them may
+		// point outside the workspace, or form cycles.
 		if !info.Mode().IsRegular() {
 			return nil
 		}
@@ -355,8 +812,8 @@ func (w *Workspace) copyProjectFiles() error {
 		if readErr != nil {
 			return nil
 		}
-		// 权限按 0644 写。这里不像 copyIgnoredFiles 那样区分
-		// 密钥文件：这是整个项目，而密钥文件本来就在里面。
+		// Write permissions as 0644. Unlike copyIgnoredFiles, this does not distinguish
+		// secret files: this is the whole project, and secret files are already inside it.
 		if err := os.WriteFile(dst, body, 0o644); err != nil {
 			return err
 		}
@@ -364,11 +821,11 @@ func (w *Workspace) copyProjectFiles() error {
 	})
 }
 
-// defaultIgnoredPatterns 是默认要复制的本地文件。
+// defaultIgnoredPatterns are the local files copied by default.
 //
-// 这份列表来自实际踩过的坑：`.env` 类文件缺失会让应用起不来，
-// 而错误信息通常只报「配置项为空」，看不出是文件没复制过来。
-// 用户可以用 .worktreeinclude 覆盖或追加。
+// This list comes from real pitfalls: missing `.env` files make the app fail to start,
+// and the error usually only says "config value is empty", not revealing the file was not copied.
+// Users can override or append with .worktreeinclude.
 var defaultIgnoredPatterns = []string{
 	".env",
 	".env.*",
@@ -381,17 +838,17 @@ var defaultIgnoredPatterns = []string{
 	".tool-versions",
 }
 
-// copyIgnoredFiles 把主仓库里 gitignored 的本地文件复制进 worktree。
+// copyIgnoredFiles copies gitignored local files from the main repo into the worktree.
 //
-// 为什么需要它：worktree 只带 tracked 文件。Conductor 和 Claude Code
-// 都遇到过这个问题，解法都是「显式声明要带哪些」。
+// Why needed: worktrees only carry tracked files. Conductor and Claude Code
+// both hit this problem; the solution is to "explicitly declare what to bring".
 //
-// 两个来源：
-//   - 仓库根的 .worktreeinclude：一行一个模式，支持 glob
-//   - 内置的默认列表（.env 等）
+// Two sources:
+//   - .worktreeinclude at repo root: one pattern per line, glob supported
+//   - built-in default list (.env etc.)
 //
-// 只复制 git 确实忽略的文件 —— 这既是安全边界（不会把改了一半的
-// 源码带过去），也避免了与 worktree 里已有的 tracked 文件冲突。
+// Only copy files actually ignored by git -- this is both a safety boundary (won't bring over
+// half-modified source) and avoids conflicts with tracked files already in the worktree.
 func (w *Workspace) copyIgnoredFiles() error {
 	if w == nil || w.root == "" || w.Dir == "" {
 		return nil
@@ -401,7 +858,7 @@ func (w *Workspace) copyIgnoredFiles() error {
 	if body, err := os.ReadFile(filepath.Join(w.root, ".worktreeinclude")); err == nil {
 		for _, line := range strings.Split(string(body), "\n") {
 			line = strings.TrimSpace(line)
-			// 跳过空行和注释
+			// Skip blank lines and comments
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
@@ -409,9 +866,9 @@ func (w *Workspace) copyIgnoredFiles() error {
 		}
 	}
 
-	// 只处理确实被 git 忽略的路径：这是安全边界。
-	// 没有 git 的环境下 ignore 查询会失败，那就全都不复制 ——
-	// 宁可不带，也不要把改了一半的源码带进 worktree。
+	// Only handle paths truly ignored by git: this is a safety boundary.
+	// In non-git environments the ignore query fails, so copy nothing --
+	// better to bring nothing than to bring half-modified source into the worktree.
 	ignored := w.ignoredSet()
 	if len(ignored) == 0 {
 		return nil
@@ -427,13 +884,14 @@ func (w *Workspace) copyIgnoredFiles() error {
 	return nil
 }
 
-// ignoredSet 返回主仓库里被 git 忽略的相对路径集合。
+// ignoredSet returns the set of gitignored relative paths in the main repo.
 //
-// 用 `git ls-files --others --ignored --exclude-standard`：
-// 它列出的正是「存在、未被跟踪、被忽略」的文件，正是要带走的那些。
+// Uses `git ls-files --others --ignored --exclude-standard`:
+// it lists exactly the files that "exist, are untracked, and are ignored" -- exactly what to bring.
 func (w *Workspace) ignoredSet() map[string]bool {
 	cmd := exec.Command("git", "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
 	cmd.Dir = w.root
+	hideWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -448,15 +906,15 @@ func (w *Workspace) ignoredSet() map[string]bool {
 	return set
 }
 
-// matchIgnored 在忽略集合里找匹配某个模式的文件。
+// matchIgnored finds files in the ignored set matching a pattern.
 //
-// 只支持两种模式，覆盖实际用到的全部场景：
-//   - 精确路径（".env"）
-//   - 单层通配（".env.*"、"*.pem"）
+// Supports only two pattern forms, covering all real cases:
+//   - exact path (".env")
+//   - single-level wildcard (".env.*", "*.pem")
 //
-// 不做递归 glob：`.env` 这类文件都在仓库根，而复杂的模式
-// 用 .worktreeinclude 写出来往往是为了覆盖整个目录 ——
-// 那属于「带一整个本地目录」的需求，和这里的场景不同。
+// No recursive glob: files like `.env` live at the repo root, while complex patterns
+// in .worktreeinclude are often meant to cover a whole directory --
+// that is a "bring a whole local directory" need, different from this scenario.
 func matchIgnored(ignored map[string]bool, pattern string) []string {
 	pattern = filepath.ToSlash(pattern)
 	var out []string
@@ -468,10 +926,10 @@ func matchIgnored(ignored map[string]bool, pattern string) []string {
 		return out
 	}
 
-	// 通配只作用于文件名（最后一段），目录部分必须精确匹配。
-	// 这样 ".env.*" 匹配根目录的 .env.local，而不会匹配
-	// "some/deep/dir/.env.local" —— 后者属于「带整个子树」，
-	// 不是这个模式的意图。
+	// Wildcards apply only to the filename (last segment); the directory part must match exactly.
+	// Thus ".env.*" matches .env.local at the root, not
+	// "some/deep/dir/.env.local" -- the latter is "bring a whole subtree",
+	// not the intent of this pattern.
 	dir, filePat := "", pattern
 	if i := strings.LastIndex(pattern, "/"); i >= 0 {
 		dir, filePat = pattern[:i], pattern[i+1:]
@@ -481,7 +939,7 @@ func matchIgnored(ignored map[string]bool, pattern string) []string {
 			if !strings.HasPrefix(rel, dir+"/") {
 				continue
 			}
-			// 只匹配该目录下第一层
+			// Match only the first level under that directory
 			rest := rel[len(dir)+1:]
 			if strings.Contains(rest, "/") {
 				continue
@@ -491,7 +949,7 @@ func matchIgnored(ignored map[string]bool, pattern string) []string {
 			}
 			continue
 		}
-		// 根目录：文件名不含路径分隔符
+		// Root: filename has no path separator
 		if strings.Contains(rel, "/") {
 			continue
 		}
@@ -502,14 +960,14 @@ func matchIgnored(ignored map[string]bool, pattern string) []string {
 	return out
 }
 
-// copyOne 复制单个文件，保留权限位。
+// copyOne copies a single file, preserving permission bits.
 func copyOne(srcRoot, dstRoot, rel string) error {
 	src := filepath.Join(srcRoot, filepath.FromSlash(rel))
 	dst := filepath.Join(dstRoot, filepath.FromSlash(rel))
 
 	info, err := os.Stat(src)
 	if err != nil {
-		// 文件可能在两次调用之间被删了，不算错误。
+		// The file may have been deleted between calls; not an error.
 		return nil
 	}
 	if info.IsDir() {
@@ -524,10 +982,10 @@ func copyOne(srcRoot, dstRoot, rel string) error {
 		return err
 	}
 
-	// 权限：Windows 上 Stat 返回的 Mode().Perm() 不可靠（常见结果是
-	// 0666，即使源文件是 0600），所以按文件名推断而不是照搬。
-	// 私钥和 .env 这类文件默认收紧到 0600 —— 它们通常含凭证，
-	// 而 0644 会让同机的其他用户读到。
+	// Permissions: on Windows, Stat's Mode().Perm() is unreliable (commonly
+	// 0666 even when the source file is 0600), so infer from the filename rather than copy it.
+	// Private keys and .env files default to tightened 0600 -- they usually contain credentials,
+	// and 0644 would let other users on the same machine read them.
 	perm := os.FileMode(0o644)
 	if isSecretFile(rel) {
 		perm = 0o600
@@ -535,16 +993,16 @@ func copyOne(srcRoot, dstRoot, rel string) error {
 	if err := os.WriteFile(dst, body, perm); err != nil {
 		return err
 	}
-	// WriteFile 的 perm 只在创建时生效；如果目标已存在，
-	// 显式 Chmod 才能确保权限正确（重跑同一个节点会走到这里）。
+	// WriteFile's perm only applies at creation; if the target already exists,
+	// explicit Chmod is required to ensure correct permissions (rerunning the same node hits this).
 	return os.Chmod(dst, perm)
 }
 
-// isSecretFile 判断一个文件是否含凭证。
+// isSecretFile reports whether a file contains credentials.
 //
-// 这类文件复制进 worktree 后应当只有属主可读。判断按名字，
-// 因为内容不可靠（.env 里也可能只有端口号），而误判的代价
-// 是「权限比需要的小」，不会造成问题。
+// Such files should be owner-readable only after copying into the worktree. Judge by name,
+// because content is unreliable (.env may only contain a port), and a false positive costs
+// only "permissions smaller than needed", which causes no problem.
 func isSecretFile(rel string) bool {
 	base := strings.ToLower(filepath.Base(rel))
 	switch {
@@ -556,7 +1014,7 @@ func isSecretFile(rel string) bool {
 		strings.HasSuffix(base, ".pfx"):
 		return true
 	case base == ".npmrc" || base == ".yarnrc":
-		// 这两个文件常含 registry token
+		// These two files often contain registry tokens
 		return true
 	case base == "id_rsa" || base == "id_ed25519":
 		return true
@@ -564,54 +1022,65 @@ func isSecretFile(rel string) bool {
 	return false
 }
 
-// Cleanup 移除工作区。
+// Cleanup removes the workspace.
 //
-// 保留分支不删：节点产出的补丁还在那个分支上，删掉就找不回来了。
-// 调用方（执行器）决定什么时候合并、什么时候真正丢弃。
+// Keep the branch: the node's patch is still on that branch; deleting it would lose it.
+// The caller (executor) decides when to merge and when to truly discard.
 func (w *Workspace) Cleanup(keep bool) {
-	if w == nil || w.root == "" || w.Branch == "" {
+	if w == nil || w.root == "" || w.Dir == "" {
 		return
 	}
 	if keep {
 		return
 	}
+	if w.Branch == "" {
+		// Non-git projects fall back to a plain directory copy; no branch/worktree registration,
+		// so just delete the directory (otherwise every dispatch leaves a project copy behind).
+		_ = os.RemoveAll(w.Dir)
+		return
+	}
 	cmd := exec.Command("git", "worktree", "remove", "--force", w.Dir)
 	cmd.Dir = w.root
-	_ = cmd.Run()
+	hideWindow(cmd)
+	if err := cmd.Run(); err != nil {
+		_ = os.RemoveAll(w.Dir)
+	}
 }
 
-// isGitRepo 判断目录是否在一个 git 仓库里。
+// isGitRepo reports whether dir is inside a git repo.
 func isGitRepo(dir string) bool {
 	cmd := exec.Command("git", "rev-parse", "--git-dir")
 	cmd.Dir = dir
+	hideWindow(cmd)
 	return cmd.Run() == nil
 }
 
-// canUseWorktree 判断能否为这个目录创建 git worktree。
+// canUseWorktree reports whether a git worktree can be created for this directory.
 //
-// 比 isGitRepo 多一个条件：仓库必须至少有一个提交。
+// One condition more than isGitRepo: the repo must have at least one commit.
 //
-// 为什么需要这个额外检查：刚 `git init` 的仓库没有 HEAD，
-// 而 `git worktree add ... HEAD` 会以 `invalid reference: HEAD`
-// 失败。这不是罕见情况 —— 用户新建项目时的第一步就是 init，
-// 然后立刻想让 crew 帮忙写初始代码，正好撞上这个窗口。
+// Why this extra check: a freshly `git init`'ed repo has no HEAD,
+// and `git worktree add ... HEAD` fails with `invalid reference: HEAD`.
+// This is not rare -- the first step when users create a project is init,
+// then they immediately want crew to write initial code, hitting exactly this window.
 //
-// 那种情况下退化成普通目录拷贝是正确的：没有提交就没有
-// 「已跟踪的基线」，worktree 本身也给不出任何东西。
+// Falling back to a plain directory copy is correct in that case: no commits means no
+// "tracked baseline", and a worktree cannot provide anything either.
 func canUseWorktree(dir string) bool {
 	if !isGitRepo(dir) {
 		return false
 	}
-	// rev-parse --verify 在 HEAD 不存在时返回非零。
+	// rev-parse --verify returns non-zero when HEAD does not exist.
 	cmd := exec.Command("git", "rev-parse", "--verify", "HEAD")
 	cmd.Dir = dir
+	hideWindow(cmd)
 	return cmd.Run() == nil
 }
 
-// listFiles 列出工作区里的文件（相对路径，跳过 .git 和 artifacts）。
+// listFiles lists files in the workspace (relative paths, skipping .git and artifacts).
 //
-// 只在失败时调用，用来把「它到底写了什么」写进错误信息 ——
-// 排查产物缺失时，最需要知道的就是这个。
+// Only called on failure, to include "what it actually wrote" in the error message --
+// when debugging missing artifacts, that is exactly what is most needed.
 func listFiles(dir string) []string {
 	var out []string
 	_ = filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
@@ -622,7 +1091,7 @@ func listFiles(dir string) []string {
 		if err != nil || rel == "." {
 			return nil
 		}
-		// 跳过 git 内部和产物目录，它们不是「节点写的文件」。
+		// Skip git internals and the artifacts directory; they are not "files the node wrote".
 		base := filepath.Base(rel)
 		if base == ".git" || base == "artifacts" {
 			if info.IsDir() {

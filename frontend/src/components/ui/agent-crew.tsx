@@ -9,19 +9,43 @@
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import type { KeyboardEvent, ReactNode } from "react";
+import type {
+  KeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+} from "react";
 import { Avatar } from "./avatar";
 import { Badge } from "./badge";
 import type { BadgeTone } from "./badge";
 import { Card, CardHeader, CardContent, CardFooter } from "./card";
-import { ModelIcon, brandOf, brandLabel } from "./model-icon";
-import { PluginIcon, pluginOf, pluginLabel } from "./plugin-icon";
+import { ModelIcon, agentBrand, brandOf, brandLabel, modelOriginOf, modelShortName } from "./model-icon";
+import { PluginIcon, pluginOf, type PluginBrand } from "./plugin-icon";
 import { AgentIcon, type AgentIconName } from "./agent-icon";
+import BrandMark from "../../BrandMark";
 import { copyFor, formatElapsed, type CrewCopy, type CrewLocale } from "./crew-copy";
 import { Spinner } from "./spinner";
 import { roundedPath, pointsAttr, type Pt2 } from "./rounded-path";
 import { FlowLine } from "./flow-line";
+import {
+  CREW_CANVAS_FOCUS_ZOOM,
+  CREW_CANVAS_PAN_BAND,
+  crewBandOffset,
+  crewCanvasGeometry,
+  crewCanvasOffsetRange,
+  crewClamp,
+  crewEaseInOut,
+  crewRubberBand,
+  crewZoomPath,
+  type CrewCanvasCamera,
+} from "./crew-canvas-camera";
 import { MorphSelect, type MorphSelectItem } from "../arc/morph-select/morph-select";
+import { CrewRunSwitcher } from "./crew-run-history";
+import type { CrewRunRecord } from "../../../bindings/anser/models";
+import { HoldToConfirmIconButton } from "../arc/hold-to-confirm/hold-to-confirm";
+import { ArcButton } from "../arc/button/button";
+import { ArcTooltip, ArcTooltipProvider } from "../arc/tooltip/tooltip";
+import { Hand, Loader2, Maximize2, Minus, MousePointer2, Pause, Play, Plus, Square, Trash2 } from "lucide-react";
 
 /* ------------------------------------------------------------------ */
 /* Types                                                              */
@@ -32,16 +56,23 @@ export type CrewStatus =
   | "idle"
   | "paused"
   | "waiting"
+  /** Waiting for upstream to finish; not its turn to run yet.
+      The backend sets all nodes to pending when building the graph, then advances in
+      topological order. Omitting it would crash the first frame of a real run — the card reads
+      STATUS_META[status].cardRing, and a missing entry is undefined. */
+  | "pending"
   | "done"
   | "failed"
-  /** 上游未完成，这一节点没有执行。
-      和 failed 分开：它没有出错，只是不需要跑。
-      合并成 failed 会让整条链看起来全是红的，
-      掩盖「真正出问题的只有一个」这个事实。 */
+  /** Node stopped by the user from the panel; distinct from failed, retryable */
+  | "stopped"
+  /** Upstream is incomplete, so this node did not execute.
+      Kept separate from failed: nothing went wrong, it just did not need to run.
+      Merging it into failed would make the whole chain look red and hide the fact
+      that "only one thing is actually wrong". */
   | "skipped"
-  /** 合并遇到冲突，改动都在，只差一个决定。
-      和 failed 分开：代码可能是对的，只是两条改动碰到了同一处。
-      标成 failed 会让人以为节点坏了，而实际要做的只是选一边。 */
+  /** Merge hit a conflict: all changes are present, only a decision is missing.
+      Kept separate from failed: the code may be correct, the two changes just touched the same spot.
+      Marking it failed would suggest the node is broken, when all that is needed is picking a side. */
   | "needs_review";
 
 /** A tool this agent is calling, or has just called. `name` is what the chip
@@ -56,11 +87,42 @@ export interface CrewTool {
   name: string;
   /** The call is in flight: the chip is marked and its mark pulses. */
   active?: boolean;
+  /** Non-empty means this is an MCP server / plugin capability called by the agent. */
+  source?: string;
+}
+
+/** Tool call records of an agent in this run, used for the full tool timeline of handoff messages. */
+export interface CrewTimelineStep {
+  id?: string;
+  tool?: string;
+  activity: string;
+  detail?: string;
+  time?: number;
+  done?: boolean;
+  ok?: boolean;
+  output?: string;
+  diff?: {
+    file?: string;
+    additions: number;
+    deletions: number;
+    lines: { kind: string; text: string }[];
+  };
 }
 
 export interface CrewLastHandoff {
   from: string;
   text: string;
+}
+
+export interface CrewBoardPost {
+  id: string;
+  nodeId?: string;
+  nodeName?: string;
+  kind: string;
+  text: string;
+  toNodeId?: string;
+  toNodeName?: string;
+  createdAt?: number;
 }
 
 /** A live dispatch: this agent has just handed its work to `to`. Resolved from
@@ -76,6 +138,8 @@ export interface CrewAgent {
   id: string;
   name: string;
   model?: string;
+  /** Display name of the model in Build / the model picker (resolved by the Go side from the model catalog). */
+  modelLabel?: string;
   modelLogo?: ReactNode;
   logo?: ReactNode;
   /** The card's header mark: a lobehub agent icon name. Overrides `logo` and
@@ -86,9 +150,13 @@ export interface CrewAgent {
   activity?: string;
   /** Why the agent failed — shown on failed cards (one line) and in the panel */
   error?: string;
-  /** How full the context window is, 0鈥?. */
+  /** How full the context window is, 0–1. */
   context?: number;
+  /** Number of tokens used in the current context window (exact or live estimate). */
+  contextUsed?: number;
   contextLimit?: number;
+  /** Consumption is still a local live estimate (false after exact usage is reported). */
+  contextEstimated?: boolean;
   /** When this run last compacted its history (ms epoch). Changing it replays the
       bar's retract animation, which is how the reset is made to read as an event
       instead of as a value that quietly changed. */
@@ -112,18 +180,28 @@ export interface CrewAgent {
   dispatch?: string;
   /** Optional note that travels with `dispatch` */
   dispatchLabel?: string;
+  /** Most recent report text back to the lead (for members), or the lead's final summary to the user */
+  report?: string;
   /** Start timestamp (ms). */
   started?: number;
   /** End timestamp (ms). */
   ended?: number;
   cost?: number;
-  /** 这个节点提交到哪条分支、提交号是什么。空表示没提交。 */
+  /** Which branch this node committed to, and its commit hash. Empty means no commit. */
   branch?: string;
   commit?: string;
-  /** 这次运行有合并结果等着被接受。只在主控上出现。 */
+  /** This run has a merge result waiting to be accepted. Only shown on the lead. */
   acceptable?: boolean;
-  /** 已经被接受过了。 */
+  /** Has already been accepted. */
   accepted?: boolean;
+  /** This is a model-derived subagent node (generated by the backend from an ACP sub-session or a task tool call). */
+  subagent?: boolean;
+  /** Native subagents can be stopped individually (tool-call-style subagents have no independent session). */
+  cancelable?: boolean;
+  /** Tool call records across this agent's full run. */
+  timeline?: CrewTimelineStep[];
+  /** Messages on this run's team shared board. */
+  board?: CrewBoardPost[];
   children?: CrewAgent[];
 }
 
@@ -132,6 +210,8 @@ export interface CrewHandoff {
   from: string;
   to: string;
   label?: string;
+  /** Time the event reached the frontend (ms epoch); the sidebar sorts it together with reports. */
+  time?: number;
 }
 
 /** What a waiting agent asks to have approved — renders on the card tray
@@ -141,6 +221,8 @@ export interface CrewApproval {
   summary: string;
   /** Optional detail lines: files touched, budget, command output so far */
   detail?: string[];
+  /** The current permission request offers an allow_always option. */
+  allowAlways?: boolean;
 }
 
 export interface CrewProject {
@@ -154,6 +236,10 @@ export interface CrewProject {
       both are zero working / waiting / failed, and without this a completed
       project would look empty in the switcher. */
   done?: number;
+  /** Whether deletion from the switcher is allowed (demo items cannot be deleted) */
+  deletable?: boolean;
+  /** Whether running is allowed (demo items cannot run) */
+  runnable?: boolean;
 }
 
 export type CrewSteerAction =
@@ -162,12 +248,13 @@ export type CrewSteerAction =
   | "stop"
   | "resume"
   | "approve"
+  | "approve_always"
   | "decline"
   | "retry";
 
-/** 接受或丢弃一次运行的合并结果。
-    和 steer 分开：它们是运行级的动作，作用于整次运行，
-    而不是某一张卡片上的 agent。 */
+/** Accept or discard the merge result of a run.
+    Separate from steer: these are run-level actions applying to the whole run,
+    not an agent on a single card. */
 export type CrewRunAction = "accept" | "discard";
 
 export interface AgentCrewProps {
@@ -177,7 +264,26 @@ export interface AgentCrewProps {
   title?: string;
   projects?: CrewProject[];
   project?: string;
+  runs?: readonly CrewRunRecord[];
+  activeRunID?: string;
+  onSelectRun?: (runID: string) => void | Promise<void>;
   onProjectChange?: (id: string) => void;
+  /** Long-press to delete a crew (real crews only; demo cannot be deleted) */
+  onProjectDelete?: (id: string) => void | Promise<void>;
+  /** Creates a new run entry without executing it yet (resumes only when the user starts it). */
+  onCreateRun?: (id: string) => void | Promise<void>;
+  /** Run the current crew directly (the parent uses the crew description as this run's goal) */
+  onRunCrew?: (id: string) => void | Promise<void>;
+  /** Whether the current crew is running */
+  runActive?: boolean;
+  /** Whether the current run is paused */
+  runPaused?: boolean;
+  /** Pause / resume the whole run */
+  onPauseCrew?: (paused: boolean) => void | Promise<void>;
+  /** End the entire crew run immediately */
+  onStopCrew?: () => void | Promise<void>;
+  /** Whether the right-hand return panel is open: when open the canvas returns to 100% centered. */
+  sidebarOpen?: boolean;
   /** UI copy language. Defaults to English. */
   locale?: CrewLocale;
   /** Steering a card's agent. Return a promise that rejects to surface the
@@ -187,8 +293,10 @@ export interface AgentCrewProps {
     action: CrewSteerAction,
     message?: string,
   ) => void | Promise<void>;
-  /** 接受或丢弃这次运行的合并结果。不传则不显示这两个按钮。 */
+  /** Accept or discard this run's merge result. If omitted these two buttons are not shown. */
   onRunAction?: (action: CrewRunAction) => void | Promise<void>;
+  /** Clicking a report/summary in the panel: open the right sidebar and locate the corresponding message. */
+  onOpenReport?: (messageId: string) => void;
   onSelect?: (agent: CrewAgent) => void;
   formatCost?: (amount: number) => string;
   className?: string;
@@ -198,11 +306,19 @@ export interface AgentCrewProps {
 /* Helpers                                                            */
 /* ------------------------------------------------------------------ */
 
-/* The accent, and the only accent. The reference gives every agent the same
-   blue — the tree is read by shape and status, not by hue, so a per-agent
-   palette (indigo / green / purple / cyan) turned the crew into a rainbow and
-   made the status colours harder to spot. The value is the reference's own. */
-const ACCENT = "#0190fe";
+/* The accent, and the only accent. Every agent gets the same blue — the tree is read by shape
+   and status, not by hue, so a per-agent palette (indigo / green / purple / cyan) turned the
+   crew into a rainbow and made the status colours harder to spot. */
+const ACCENT = "#2479ff";
+
+/* Crew canvas camera dynamics: spring zoom, elastic bounds, inertia pan and logarithmic focus
+   flights. */
+const CREW_ZOOM_SPRING = { stiffness: 190, damping: 24 };
+const CREW_PAN_SPRING = { stiffness: 70, damping: 18 };
+const CREW_FLIGHT_MS = 620;
+const CREW_WHEEL_RELEASE_MS = 170;
+const CREW_WHEEL_STRETCH = 0.35;
+const CREW_WHEEL_ZOOM_STEP = 0.002;
 
 /** Stable colour per agent id. Kept as a function so call sites do not change;
     it returns the one accent now that the crew is monochrome by design. */
@@ -217,13 +333,27 @@ function clampContext(c?: number): number {
 
 function fmtTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0";
-  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  if (n >= 1000) {
+    return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  }
   return `${Math.round(n)}`;
 }
 
+/** Number of tokens used in the current context: prefer the raw value from the backend; old data falls back to ratio × window size. */
+function usedContextTokens(agent: Pick<CrewAgent, "context" | "contextUsed" | "contextLimit">): number {
+  if (typeof agent.contextUsed === "number" && agent.contextUsed > 0) {
+    return agent.contextUsed;
+  }
+  if (typeof agent.contextLimit === "number" && agent.contextLimit > 0) {
+    return Math.round(clampContext(agent.context) * agent.contextLimit);
+  }
+  return 0;
+}
+
 const dollars = (amount: number): string => {
-  if (!Number.isFinite(amount)) return "";
-  if (amount <= 0) return "<$0.01";
+  if (!Number.isFinite(amount)) return "-";
+  if (amount <= 0) return "$0.00";
+  if (amount < 0.01) return "<$0.01";
   return `$${amount.toFixed(2)}`;
 };
 
@@ -234,14 +364,18 @@ const STATUS_META: Record<
   active: { dot: "#10b981", cardRing: "" },
   idle: { dot: "#a1a1aa", cardRing: "" },
   paused: { dot: "#a1a1aa", cardRing: "" },
-  waiting: { dot: "#f59e0b", cardRing: "ring-2 ring-amber-400/70" },
+  waiting: { dot: "#f59e0b", cardRing: "" },
+  // pending: queued, not its turn yet. Same gray dot as idle —
+  // both mean "not moving" to the user; distinguishing by colour would only add noise.
+  pending: { dot: "#a1a1aa", cardRing: "" },
   done: { dot: "#64748b", cardRing: "" },
-  failed: { dot: "#ef4444", cardRing: "ring-2 ring-red-400/70" },
-  // 跳过不戴环：它不该和失败抢注意力。
+  failed: { dot: "#ef4444", cardRing: "" },
+  stopped: { dot: "#a1a1aa", cardRing: "" },
+  // skipped gets no ring: it should not compete with failed for attention.
   skipped: { dot: "#a1a1aa", cardRing: "" },
-  // 合并冲突用琥珀环：和 waiting 同一个视觉语言（「需要你」），
-  // 而不是红色（「坏了」）。
-  needs_review: { dot: "#f59e0b", cardRing: "ring-2 ring-amber-400/70" },
+  // merge conflict uses an amber ring: the same visual language as waiting ("needs you"),
+  // not red ("broken").
+  needs_review: { dot: "#f59e0b", cardRing: "" },
 };
 
 /* The copy table is read from context rather than threaded through props: the
@@ -284,12 +418,15 @@ const STATUS_BADGE: Record<CrewStatus, { tone: BadgeTone; dot?: boolean; live?: 
   idle: { tone: "neutral", dot: true },
   paused: { tone: "neutral" },
   waiting: { tone: "warning", dot: true, pop: true },
+  // pending uses the same tier as idle: both mean "not moving", no extra emphasis needed.
+  pending: { tone: "neutral", dot: true },
   done: { tone: "success", check: true, pop: true },
   failed: { tone: "danger", x: true, pop: true },
-  // 跳过用中性灰：它是「没做」，不是「做坏了」。
+  stopped: { tone: "neutral", dot: true },
+  // skipped uses neutral gray: it was "not done", not "done badly".
   skipped: { tone: "neutral" },
-  // 合并冲突用 warning：和 waiting 一样是「等你处理」，
-  // 而不是 danger（「坏了」）。
+  // merge conflict uses warning: like waiting it is "waiting for you",
+  // not danger ("broken").
   needs_review: { tone: "warning", dot: true, pop: true },
 };
 
@@ -318,7 +455,7 @@ const xIcon = (
   </svg>
 );
 
-/** 11px/500 label in a 20px pill; the grand cards get a bare 20脳20 icon pill */
+/** 11px/500 label in a 20px pill; the grand cards get a bare 20×20 icon pill */
 function crewStatusBadge(status: CrewStatus, copy: CrewCopy, compact?: boolean) {
   const m = STATUS_BADGE[status];
   /* A key change remounts the badge, which replays its fade-in. Each state
@@ -369,9 +506,20 @@ function crewStatusBadge(status: CrewStatus, copy: CrewCopy, compact?: boolean) 
 
 /** The model chip's mark: a custom logo if the caller supplied one, the brand
     glyph when the model name names a known family, else its initial. */
+function modelBrandOf(agent: Pick<CrewAgent, "model" | "icon">) {
+  return (
+    brandOf(agent.model) ??
+    ((agent.model ?? "").trim().toLowerCase() === "default"
+      ? agentBrand(agent.icon)
+      : null)
+  );
+}
+
+/** The model chip's mark: a custom logo if the caller supplied one, the brand
+    glyph when the model name names a known family, else its initial. */
 function ModelMark({ agent }: { agent: CrewAgent }) {
   if (agent.modelLogo) return <>{agent.modelLogo}</>;
-  const brand = brandOf(agent.model);
+  const brand = modelBrandOf(agent);
   if (brand) return <ModelIcon brand={brand} size={13} title={brandLabel(brand)} />;
   return (
     <span className="crew-chip__glyph--letter" aria-hidden="true">
@@ -380,12 +528,63 @@ function ModelMark({ agent }: { agent: CrewAgent }) {
   );
 }
 
+/** Short model name shown in crew: prefer the display name from the model catalog to stay
+    consistent with Build; fall back to the last segment of the id when absent. */
+function modelDisplayName(agent: Pick<CrewAgent, "model" | "modelLabel">): string {
+  const label = (agent.modelLabel ?? "").trim();
+  if (label) return label;
+  return modelShortName(agent.model);
+}
+
+/** Hover details for the model chip: which provider this model comes from, whether it is routed
+    through an aggregation gateway, plus brand and context window. */
+function ModelChipTip({ agent, copy }: { agent: CrewAgent; copy: CrewCopy }) {
+  const origin = modelOriginOf(agent.model);
+  const brand = modelBrandOf(agent);
+  const rows: Array<[string, string]> = [];
+  if (origin.provider) rows.push([copy.modelInfo.provider, origin.provider]);
+  if (origin.gateway) rows.push([copy.modelInfo.gateway, origin.gateway]);
+  if (brand) rows.push([copy.modelInfo.brand, brandLabel(brand)]);
+  if (typeof agent.contextLimit === "number" && agent.contextLimit > 0) {
+    rows.push([copy.modelInfo.contextWindow, fmtTokens(agent.contextLimit)]);
+  }
+  const full = (agent.model ?? "").trim();
+  const short = modelDisplayName(agent);
+  return (
+    <div className="crew-model-tip">
+      <div className="crew-model-tip__name">{short}</div>
+      {rows.length > 0 && (
+        <dl className="crew-model-tip__rows">
+          {rows.map(([label, value]) => (
+            <div key={label} className="crew-model-tip__row">
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {full && full !== short && <div className="crew-model-tip__id">{full}</div>}
+    </div>
+  );
+}
+
 /** A plugin chip's mark: the caller's logo, else the brand glyph. A plugin with
     neither is not a chip at all — see `hasMark`. */
+function pluginBrandForTool(tool: CrewTool): PluginBrand | null {
+  const brand = pluginOf(tool.name);
+  if (brand) return brand;
+  return tool.source ? "modelcontextprotocol" : null;
+}
+
+function isAnserTool(name?: string): boolean {
+  return !!name && /anser/i.test(name);
+}
+
 function PluginMark({ tool }: { tool: CrewTool }) {
   if (tool.logo) return <>{tool.logo}</>;
-  const brand = pluginOf(tool.name);
-  return brand ? <PluginIcon brand={brand} size={13} title={pluginLabel(brand)} /> : null;
+  if (isAnserTool(tool.name)) return <BrandMark className="crew-chip__anser-mark" />;
+  const brand = pluginBrandForTool(tool);
+  return brand ? <PluginIcon brand={brand} size={13} title={tool.name} /> : null;
 }
 
 /** Whether this plugin earns a chip. A built-in tool like `shell` or `read` has
@@ -394,7 +593,7 @@ function PluginMark({ tool }: { tool: CrewTool }) {
     for MCP servers and plugins, so anything we cannot draw a mark for is left
     out of it. */
 function hasMark(tool: CrewTool): boolean {
-  return !!tool.logo || pluginOf(tool.name) !== null;
+  return !!tool.logo || isAnserTool(tool.name) || pluginBrandForTool(tool) !== null;
 }
 
 /* How full the context window is, as a colour. Blue while there is room, yellow
@@ -403,8 +602,8 @@ function hasMark(tool: CrewTool): boolean {
    warning. The two warm tones are the ones the crew already uses for "needs you"
    and "failed", so a full bar speaks the same vocabulary as the status dot. */
 const CTX_RAMP: { at: number; rgb: [number, number, number] }[] = [
-  { at: 0.0, rgb: [1, 144, 254] }, /* #0190fe — the crew accent */
-  { at: 0.76, rgb: [1, 144, 254] },
+  { at: 0.0, rgb: [36, 121, 255] }, /* #2479ff — the crew accent */
+  { at: 0.76, rgb: [36, 121, 255] },
   { at: 0.8, rgb: [245, 158, 11] }, /* #f59e0b — yellow, "needs you" */
   { at: 0.9, rgb: [239, 68, 68] }, /* #ef4444 — red, "failed" */
 ];
@@ -436,8 +635,8 @@ function contextColor(ctx: number): string {
 function attentionOf(status: CrewStatus): { rgb: string } | null {
   if (status === "failed") return { rgb: "239 68 68" };
   if (status === "waiting") return { rgb: "245 158 11" };
-  // 合并冲突也是「有人要处理」：改动都在，只差一个决定。
-  // 用琥珀而不是红色 —— 它不是坏了。
+  // A merge conflict also "needs a person": all changes are present, only a decision is missing.
+  // Use amber rather than red — it is not broken.
   if (status === "needs_review") return { rgb: "245 158 11" };
   return null;
 }
@@ -446,22 +645,36 @@ function ContextBar({ agent }: { agent: CrewAgent }) {
   const copy = useCopy();
   const ctx = clampContext(agent.context);
   const hasLimit = typeof agent.contextLimit === "number" && agent.contextLimit > 0;
-  const used = hasLimit ? agent.contextLimit! * ctx : 0;
+  const used = usedContextTokens(agent);
   /* While the window is being summarised the bar stops being a measurement: the
      figure it would show is already out of date. So the fill leaves its pressure
      colour for neutral grey, the glow (which asks for a person) drops, and the
      readout says what is happening instead of a number nobody can act on. The
      fill holds its position — the drop comes afterwards, as its own event. */
   const compacting = typeof agent.compactingSince === "number";
-  const color = compacting ? "rgb(113 113 122)" : contextColor(ctx);
+  const color = compacting
+    ? "rgb(113 113 122)"
+    : hasLimit
+      ? contextColor(ctx)
+      : "rgb(36 121 255)";
+  /* When the window size is unknown, do not draw a progress bar, only show the used token count;
+     fill proportionally only once a real limit is known. */
+  const barCtx = hasLimit ? ctx : 0;
   /* A nearly-full window is the one number worth colouring: the figure turns the
      same tone as the bar, so the warning survives even at 11px. */
-  const critical = !compacting && ctx >= 0.8;
+  const critical = !compacting && hasLimit && ctx >= 0.8;
   /* which warning band the bar is in — the track breathes in that tone */
-  const tone = compacting ? undefined : ctx >= 0.9 ? "danger" : ctx >= 0.8 ? "warn" : undefined;
+  const tone =
+    compacting || !hasLimit
+      ? undefined
+      : ctx >= 0.9
+        ? "danger"
+        : ctx >= 0.8
+          ? "warn"
+          : undefined;
   const readout = hasLimit
     ? `${fmtTokens(used)} / ${fmtTokens(agent.contextLimit!)}`
-    : `${Math.round(ctx * 100)}%`;
+    : `${fmtTokens(used)}`;
 
   /* ---- how long the step should take -------------------------------------
      A burst is not a fixed distance: the demo adds 0.5%–8% of the window at a
@@ -531,7 +744,7 @@ function ContextBar({ agent }: { agent: CrewAgent }) {
               key={`ghost-${agent.compactedAt}`}
               className="crew-ctx-ghost"
               style={{
-                left: `${Math.max(ctx, 0) * 100}%`,
+                left: `${Math.max(barCtx, 0) * 100}%`,
                 right: `${Math.max(1 - agent.compactedFrom, 0) * 100}%`,
                 /* tinted from the bar's CURRENT colour, not the one it had before:
                    the discarded tail then reads as "let go" rather than as a second
@@ -549,9 +762,9 @@ function ContextBar({ agent }: { agent: CrewAgent }) {
             className={`crew-ctx-fill${retracting ? " crew-ctx-retract" : ""}`}
             data-steady={agent.status === "active" && !compacting ? undefined : ""}
             style={{
-              transform: `scaleX(${Math.max(ctx, 0.001)})`,
+              transform: `scaleX(${Math.max(barCtx, 0.001)})`,
               backgroundColor: color,
-              ["--ctx-to" as string]: Math.max(ctx, 0.001),
+              ["--ctx-to" as string]: Math.max(barCtx, 0.001),
               ["--ctx-from" as string]: agent.compactedFrom ?? 1,
             }}
           />
@@ -568,7 +781,7 @@ function ContextBar({ agent }: { agent: CrewAgent }) {
         {tone ? (
           <span
             className="crew-ctx-glow"
-            style={{ width: `${Math.max(ctx, 0.001) * 100}%` }}
+            style={{ width: `${Math.max(barCtx, 0.001) * 100}%` }}
             aria-hidden="true"
           />
         ) : null}
@@ -586,7 +799,7 @@ function ContextBar({ agent }: { agent: CrewAgent }) {
         style={critical ? { color } : undefined}
       >
         <span className="crew-ctx-sizer" aria-hidden="true">
-          <span>{hasLimit ? `${fmtTokens(agent.contextLimit!)} / ${fmtTokens(agent.contextLimit!)}` : "100%"}</span>
+          <span>{hasLimit ? `${fmtTokens(agent.contextLimit!)} / ${fmtTokens(agent.contextLimit!)}` : "0"}</span>
           <span>{copy.compacting}</span>
         </span>
         <span className={`crew-ctx-live${compacting ? " crew-ctx-compacting" : ""}`}>
@@ -672,7 +885,7 @@ function ToolTiles({ agent, compact = false }: { agent: CrewAgent; compact?: boo
   return (
     <div ref={rowRef} className="crew-tiles">
       {shown.map((t, i) => {
-        const brand = t.logo ? null : pluginOf(t.name);
+        const brand = t.logo ? null : pluginBrandForTool(t);
         return (
           <span
             key={t.name}
@@ -685,7 +898,13 @@ function ToolTiles({ agent, compact = false }: { agent: CrewAgent; compact?: boo
             style={{ zIndex: shown.length - i }}
             className="crew-tile"
           >
-            {t.logo ? t.logo : brand ? <PluginIcon brand={brand} size={compact ? 9 : 11} /> : null}
+            {t.logo ? (
+              t.logo
+            ) : isAnserTool(t.name) ? (
+              <BrandMark className="crew-tile__anser-mark" />
+            ) : brand ? (
+              <PluginIcon brand={brand} size={compact ? 9 : 11} />
+            ) : null}
           </span>
         );
       })}
@@ -709,7 +928,7 @@ function LastHandoffChip({ last, compact = false }: { last?: CrewLastHandoff; co
         />
       </svg>
       <span className="crew-note__from">{last.from}</span>
-      <span className="crew-note__text">{last.text}</span>
+      <span className="crew-note__text" title={`${last.from}: ${last.text}`}>{last.text}</span>
     </span>
   );
 }
@@ -732,7 +951,7 @@ function ApprovalChip({ approval }: { approval: CrewApproval }) {
           strokeLinecap="round"
         />
       </svg>
-      <span className="crew-note__text">{approval.summary}</span>
+      <span className="crew-note__text" title={approval.summary}>{approval.summary}</span>
     </span>
   );
 }
@@ -747,7 +966,7 @@ function ErrorChip({ error }: { error: string }) {
         <circle cx="6" cy="6" r="5" stroke="currentColor" strokeWidth="1.2" />
         <path d="M6 3.4v3.1M6 8.55v.05" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
       </svg>
-      <span className="crew-note__text">{error}</span>
+      <span className="crew-note__text" title={error}>{error}</span>
     </span>
   );
 }
@@ -808,11 +1027,28 @@ const ICON_SIZE = 32;
 function AgentCard({ agent, size, depth, col, open, tabbable, onOpen, registerFocus, dispatch }: CardProps) {
   const copy = useCopy();
   const locale = useLocale();
-  const meta = STATUS_META[agent.status];
+  /* Status metadata. **A fallback is required.**
+   *
+   * The backend is the source of truth for status values, so this frontend mapping can always lag
+   * behind — if a new status (like pending this time) is added without syncing the frontend, direct
+   * index access throws a TypeError and blanks the whole crew page. That crash is far worse than a
+   * wrong colour, and the only trace is a line `reading 'cardRing'` that gives no hint the cause is
+   * a status value.
+   *
+   * Fall back to idle styling: an unknown status at least renders normally — the user sees a card
+   * with a gray dot instead of a blank page. */
+  const meta = STATUS_META[agent.status] ?? STATUS_META.idle;
   const color = colorFor(agent.id);
   const compact = size === "grand";
-  const activity = agent.activity ?? copy.status[agent.status];
-  const ctxPct = Math.round(clampContext(agent.context) * 100);
+  const activity = agent.activity ?? copy.status[agent.status] ?? "";
+  const hasContextLimit =
+    typeof agent.contextLimit === "number" && agent.contextLimit > 0;
+  const usedCtx = usedContextTokens(agent);
+  const contextAria = hasContextLimit
+    ? `, context ${fmtTokens(usedCtx)} / ${fmtTokens(agent.contextLimit!)}`
+    : usedCtx > 0
+      ? `, context ${agent.contextEstimated ? "~" : ""}${fmtTokens(usedCtx)}`
+      : "";
   /* does this card need a person? then it wears the amber/red halo */
   const attn = attentionOf(agent.status);
 
@@ -832,7 +1068,7 @@ function AgentCard({ agent, size, depth, col, open, tabbable, onOpen, registerFo
      `key` names the thing being said, not the state that says it: two different
      failures are two different messages, and both should animate. */
   const foot =
-    agent.status === "failed" && agent.error
+    (agent.status === "failed" || agent.status === "needs_review") && agent.error
       ? { tone: "error" as const, id: `error|${agent.error}`, node: <ErrorChip error={agent.error} /> }
       : agent.status === "waiting" && agent.approval
         ? { tone: "ask" as const, id: `ask|${agent.approval.summary}`, node: <ApprovalChip approval={agent.approval} /> }
@@ -894,8 +1130,11 @@ function AgentCard({ agent, size, depth, col, open, tabbable, onOpen, registerFo
         title={
           <button
             ref={(el) => registerFocus(agent.id, el)}
-            onClick={() => onOpen(agent)}
-            aria-label={`${agent.name}: ${copy.status[agent.status]}${activity ? `, ${activity}` : ""}${agent.context != null ? `, context ${ctxPct}%` : ""}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpen(agent);
+            }}
+            aria-label={`${agent.name}: ${copy.status[agent.status]}${activity ? `, ${activity}` : ""}${contextAria}`}
             aria-haspopup="dialog"
             aria-expanded={open}
             tabIndex={tabbable ? 0 : -1}
@@ -903,15 +1142,23 @@ function AgentCard({ agent, size, depth, col, open, tabbable, onOpen, registerFo
             {agent.name}
           </button>
         }
-        description={agent.model && !compact ? agent.model : undefined}
+        description={agent.model && !compact ? modelDisplayName(agent) : undefined}
         action={crewStatusBadge(agent.status, copy, compact)}
       />
       <CardContent>
-        <div className="crew-act-row" title={activity}>
-          <span className="crew-act" data-live={agent.status === "active" ? "" : undefined}>
-            {activity}
-          </span>
-        </div>
+        <ArcTooltip content={activity || undefined} side="top">
+          <div
+            className="crew-act-row"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpen(agent);
+            }}
+          >
+            <span className="crew-act" data-live={agent.status === "active" ? "" : undefined}>
+              {activity}
+            </span>
+          </div>
+        </ArcTooltip>
         <div className="crew-ctx-slot">
           <ContextBar agent={agent} />
         </div>
@@ -966,24 +1213,144 @@ function AgentCard({ agent, size, depth, col, open, tabbable, onOpen, registerFo
   );
 }
 
+/* Distills one line of primary work from the full task description for the panel header; the full
+   description stays in the tooltip. Rules: prefer content after "Responsibilities:",
+   strip role preambles, repo paths and parenthetical notes, then take the first short clause; if still
+   wider than one line, cut before a coordinating conjunction rather than truncating with an ellipsis. */
+function taskMainWork(task: string): string {
+  let text = (task ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!text) return "";
+  const duty = text.match(/职责[：:]\s*([\s\S]+)/);
+  if (duty?.[1]) {
+    text = duty[1];
+  } else {
+    text = text.replace(/^你是[^，,。\n]*[，,]\s*/, "");
+  }
+  const firstLine =
+    text
+      .split("\n")
+      .map((s) => s.trim())
+      .find(Boolean) ?? "";
+  text = firstLine
+    .replace(/^[-*•·\d.、)\s]+/, "")
+    .replace(/^(?:请|帮我|帮忙|麻烦|负责)+[，,\s]*/, "")
+    .replace(/^对仓库\s+\S+\s+中的\s*/, "")
+    .replace(/[（(][^）)]*[）)]/g, "");
+  text = text.split(/[，,。；;：:！!？?\n]/)[0]?.trim() ?? "";
+  if (!text) return "";
+
+  const units = (s: string) =>
+    Array.from(s).reduce(
+      (n, ch) => n + (ch.charCodeAt(0) >= 0x2e80 ? 1 : 0.56),
+      0,
+    );
+  const maxUnits = 17;
+  if (units(text) > maxUnits) {
+    for (const c of ["以及", "同时", "并且", "并", "且", "和", "与", "及", "、", " "]) {
+      let idx = text.lastIndexOf(c);
+      while (idx > 0) {
+        const head = text.slice(0, idx).trim();
+        if (units(head) > 0 && units(head) <= maxUnits) {
+          text = head;
+          break;
+        }
+        idx = text.lastIndexOf(c, idx - 1);
+      }
+      if (units(text) <= maxUnits) break;
+    }
+  }
+  if (units(text) > maxUnits) {
+    let clipped = "";
+    for (const ch of Array.from(text)) {
+      if (units(clipped + ch) > maxUnits) break;
+      clipped += ch;
+    }
+    text = clipped.trim();
+  }
+  return text;
+}
+
+function plainReportText(text: string): string {
+  return (text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s*/gm, "")
+    .replace(/^>\s?/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "• ")
+    .replace(/^\s*---+\s*$/gm, "")
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/__(.*?)__/g, "$1")
+    .replace(/~~(.*?)~~/g, "$1")
+    .replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, "$1")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Panel sections that appear/disappear with status (approval request, error notice) collapse
+    using height + fade so switching between "needs you / failed → normal" does not jump a whole
+    block away instantly. */
+function PanelCollapse({
+  open,
+  children,
+}: {
+  open: boolean;
+  children: ReactNode;
+}) {
+  const [mounted, setMounted] = useState(open);
+  const [expanded, setExpanded] = useState(open);
+  const lastChildren = useRef<ReactNode>(children);
+  if (open) lastChildren.current = children;
+  useLayoutEffect(() => {
+    if (open) {
+      setMounted(true);
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setExpanded(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+    setExpanded(false);
+    const timer = window.setTimeout(() => setMounted(false), 320);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+  if (!mounted) return null;
+  return (
+    <div
+      className="crew-panel__collapse"
+      data-open={expanded ? "" : undefined}
+      aria-hidden={expanded ? undefined : true}
+    >
+      <div className="crew-panel__collapse-inner">
+        {open ? children : lastChildren.current}
+      </div>
+    </div>
+  );
+}
+
 function DetailsDialog({
   agent,
   now,
   defaultCostFormat,
   onSteer,
   onClose,
-  up = false,
   dispatch,
+  onOpenReport,
 }: {
   agent: CrewAgent;
   now: number;
   defaultCostFormat: (amount: number) => string;
   onSteer?: (agent: CrewAgent, action: CrewSteerAction, message?: string) => void | Promise<void>;
   onClose: () => void;
-  /** true when the panel is flipped above the card 鈥?the entrance rises instead of dropping */
-  up?: boolean;
   /** who this agent handed work to — the panel mirrors the card's plate */
   dispatch?: CrewDispatch;
+  /** Clicking the report/summary block jumps to the corresponding message in the right sidebar. */
+  onOpenReport?: () => void;
 }) {
   const [draft, setDraft] = useState("");
   const [msgOpen, setMsgOpen] = useState(false);
@@ -1033,10 +1400,11 @@ function DetailsDialog({
     }
   };
 
+  const usedTokens = usedContextTokens(agent);
+  const hasLimit =
+    typeof agent.contextLimit === "number" && agent.contextLimit > 0;
   const tokens =
-    typeof agent.contextLimit === "number" && agent.contextLimit > 0
-      ? fmtTokens(clampContext(agent.context) * agent.contextLimit)
-      : null;
+    hasLimit || usedTokens > 0 ? fmtTokens(usedTokens) : null;
   /* Mid-summary the count is not a count any more — the history it describes is
      being rewritten — so the cell says what is happening instead of a number
      that will be stale by the time it is read. Same state, same pulse as the
@@ -1049,21 +1417,25 @@ function DetailsDialog({
       tokens ?? "-"
     );
 
+  const cost =
+    typeof agent.cost === "number" && Number.isFinite(agent.cost)
+      ? agent.cost
+      : 0;
   const stats: Array<[string, ReactNode]> = [
     [copy.status[agent.status], formatElapsed(agent.started, agent.ended, now, copy.units, locale)],
-    [copy.cost, Number.isFinite(agent.cost) ? defaultCostFormat(agent.cost!) : "-"],
+    [copy.cost, defaultCostFormat(cost)],
     [copy.tokens, tokensValue],
   ];
 
   return (
-    <div
-      role="dialog"
-      aria-label={agent.name}
-      data-up={up ? "" : undefined}
-      data-locale={locale}
-      onKeyDown={handleEsc}
-      className="crew-dialog crew-panel"
-    >
+    <ArcTooltipProvider>
+      <div
+        role="dialog"
+        aria-label={agent.name}
+        data-locale={locale}
+        onKeyDown={handleEsc}
+        className="crew-dialog crew-panel"
+      >
       {/* head: name · 20px close, nudged out to the padding edge */}
       <div className="crew-panel__head">
         <span className="crew-panel__name">
@@ -1082,61 +1454,109 @@ function DetailsDialog({
         </button>
       </div>
 
-      {/* the task, three lines at most */}
-      {agent.task && <p className="crew-panel__task">{agent.task}</p>}
+      {/* the main work, one line at most; full text stays in the tooltip */}
+      {agent.task && (
+        <ArcTooltip content={agent.task}>
+          <p className="crew-panel__task">{taskMainWork(agent.task)}</p>
+        </ArcTooltip>
+      )}
 
-      {/* the failure, in full: soft red plate so it reads as an incident, not body text */}
-      {agent.status === "failed" && agent.error ? (
-        <p className="crew-panel__error">{agent.error}</p>
+      {/* Most recent report (member → lead) or the lead's final summary;
+          if the node already has an error, show the error first instead of the old report. */}
+      {agent.report && !agent.error ? (
+        <div
+          className="crew-panel__report"
+          role={onOpenReport ? "button" : undefined}
+          tabIndex={onOpenReport ? 0 : undefined}
+          title={onOpenReport ? "在右侧栏查看对应消息" : undefined}
+          onClick={() => onOpenReport?.()}
+          onKeyDown={(e) => {
+            if (!onOpenReport) return;
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onOpenReport();
+            }
+          }}
+        >
+          <span className="crew-panel__report-label">
+            {agent.id.endsWith("-lead") ? "总结" : "回报"}
+          </span>
+          <p className="crew-panel__report-text">{plainReportText(agent.report)}</p>
+        </div>
       ) : null}
 
-      {/* the model as a chip */}
+      {/* the failure, in full: soft red plate so it reads as an incident, not body text */}
+      <PanelCollapse
+        open={
+          (agent.status === "failed" || agent.status === "needs_review") &&
+          !!agent.error
+        }
+      >
+        {agent.error ? (
+          <p className="crew-panel__error">{agent.error}</p>
+        ) : null}
+      </PanelCollapse>
+
+      {/* the model as a chip; hovering reveals which provider it comes from */}
       {agent.model && (
         <div className="crew-panel__chips">
-          <span className="crew-chip">
-            <span className="crew-chip__glyph">
-              <ModelMark agent={agent} />
+          <ArcTooltip content={<ModelChipTip agent={agent} copy={copy} />}>
+            <span className="crew-chip">
+              <span className="crew-chip__glyph">
+                <ModelMark agent={agent} />
+              </span>
+              <span className="crew-chip__label">{modelDisplayName(agent)}</span>
             </span>
-            <span className="crew-chip__label">{agent.model}</span>
-          </span>
+          </ArcTooltip>
         </div>
       )}
 
       {/* what this agent wants approved, structured: the request + its detail
           lines (files, budget, command) so Approve is an informed click */}
-      {agent.status === "waiting" && agent.approval ? (
-        <div className="crew-panel__ask">
-          <p className="crew-panel__ask-summary">{agent.approval.summary}</p>
-          {agent.approval.detail?.length ? (
-            <ul className="crew-panel__ask-list">
-              {agent.approval.detail.map((line) => (
-                <li key={line}>
-                  <span className="crew-panel__ask-bullet" aria-hidden="true">·</span>
-                  <span>{line}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
+      <PanelCollapse open={agent.status === "waiting" && !!agent.approval}>
+        {agent.approval ? (
+          <div className="crew-panel__ask">
+            <p className="crew-panel__ask-summary">{agent.approval.summary}</p>
+            {agent.approval.detail?.length ? (
+              <ul className="crew-panel__ask-list">
+                {agent.approval.detail.map((line) => (
+                  <li key={line}>
+                    <span className="crew-panel__ask-bullet" aria-hidden="true">·</span>
+                    <span>{line}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+      </PanelCollapse>
 
       {/* usage band between hairlines. The first column takes the extra space:
-          the running time is the one value that grows without bound ("1时23分",
-          "12天23时"), and an even three-way split left it 66px — enough for the
+          the running time is the one value that grows without bound ("1h23m",
+          "12d23h"), and an even three-way split left it 66px — enough for the
           minutes but a truncation risk on a narrow panel, and the first thing to
           be cut. Cost and tokens are short by nature and stay equal, so the band
           keeps its rhythm while the time column is never the one that clips. */}
-      <div
-        className="crew-panel__stats"
-        style={{ gridTemplateColumns: "minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1fr)" }}
-      >
-        {stats.map(([label, value]) => (
-          <div key={label} className="crew-panel__stat">
-            <div className="crew-panel__stat-label">{label}</div>
-            <div className="crew-panel__stat-value">{value}</div>
-          </div>
-        ))}
-      </div>
+      {/* Nodes that have never run (idle / initial standby) have no usage to show: duration, cost
+          and context are all empty, and three "-" cells would only take up space. Show after the
+          first run. */}
+      {agent.status !== "idle" ? (
+        <div
+          className="crew-panel__stats"
+          style={{
+            gridTemplateColumns: agent.subagent
+              ? "minmax(0, 1fr)"
+              : "minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1fr)",
+          }}
+        >
+          {(agent.subagent ? [stats[0]] : stats).map(([label, value]) => (
+            <div key={label} className="crew-panel__stat">
+              <div className="crew-panel__stat-label">{label}</div>
+              <div className="crew-panel__stat-value">{value}</div>
+            </div>
+          ))}
+        </div>
+      ) : null}
 
       {/* the tools this run is calling, as chips. A built-in tool has no brand
           mark, so it gets no chip: the row is a list of integrations, and a bare
@@ -1175,22 +1595,23 @@ function DetailsDialog({
       )}
 
       {/* the outgoing side of a handoff: the card's plate names the receiver,
-          so the panel says the same thing rather than going quiet about it */}
-      {dispatch && (
+          so the panel says the same thing rather than going quiet about it.
+          Once the run is over nothing is being handed over any more, so the
+          same row turns into the finished note instead of keeping a stale
+          "handed to <member>" that reads as if work were still moving. */}
+      {dispatch ? (
         <p
           className="crew-panel__line"
-          title={`${copy.handedToLabel} ${dispatch.to}${dispatch.label ? `: ${dispatch.label}` : ""}`}
+          title={`${copy.handedToLabel} ${dispatch.to}`}
         >
           <svg viewBox="0 0 12 12" className="crew-panel__line-glyph" fill="none" aria-hidden="true">
             <path d="M2 6h7M6.5 2.5 10 6l-3.5 3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
           <span>
-            {copy.handedToLabel}{" "}
-            <b>{dispatch.to}</b>
-            {dispatch.label ? ` · ${dispatch.label}` : ""}
+            {copy.handedToLabel} <b>{dispatch.to}</b>
           </span>
         </p>
-      )}
+      ) : null}
 
       {/* steering: equal-fill white hairline buttons on one row; a rejected
           onSteer promise surfaces here as an inline error and the button
@@ -1198,7 +1619,8 @@ function DetailsDialog({
       {onSteer && (
         <>
           <div className="crew-panel__actions" data-pending={pending ? "" : undefined}>
-            {agent.status === "active" && (
+            <div className="crew-panel__actions-group" key={agent.status}>
+            {!agent.subagent && agent.status === "active" && (
               <>
                 <SteerButton
                   label={copy.action.message}
@@ -1211,18 +1633,33 @@ function DetailsDialog({
                 <SteerButton label={copy.action.stop} pending={pending === "stop"} onClick={() => runSteer("stop")} />
               </>
             )}
-            {agent.status === "paused" && (
+            {!agent.subagent && agent.status === "paused" && (
               <SteerButton label={copy.action.resume} pending={pending === "resume"} onClick={() => runSteer("resume")} />
             )}
-            {agent.status === "waiting" && (
+            {!agent.subagent && agent.status === "waiting" && (
               <>
-                <SteerButton label={copy.action.approve} pending={pending === "approve"} onClick={() => runSteer("approve")} />
+                {agent.approval?.allowAlways ? (
+                  <ApprovalSelect
+                    pending={pending}
+                    onSelect={(action) => runSteer(action)}
+                  />
+                ) : (
+                  <SteerButton
+                    label={copy.action.approve}
+                    pending={pending === "approve"}
+                    onClick={() => runSteer("approve")}
+                  />
+                )}
                 <SteerButton label={copy.action.decline} pending={pending === "decline"} onClick={() => runSteer("decline")} />
               </>
             )}
-            {agent.status === "failed" && (
+            {!agent.subagent && (agent.status === "failed" || agent.status === "stopped") && (
               <SteerButton label={copy.action.retry} pending={pending === "retry"} onClick={() => runSteer("retry")} />
             )}
+            {agent.subagent && agent.cancelable && agent.status === "active" && (
+              <SteerButton label={copy.action.stop} pending={pending === "stop"} onClick={() => runSteer("stop")} />
+            )}
+            </div>
           </div>
           {steerError && (
             <p role="alert" className="crew-panel__error">
@@ -1231,47 +1668,51 @@ function DetailsDialog({
           )}
         </>
       )}
-      {onSteer && msgOpen && (
-        <form
-          /* min-w-0 on the form and the grid track: the panel is a grid whose
-             default `auto` column is sized by its content, so the input's
-             intrinsic width (~165px) plus the send button pushed the column to
-             201px inside a 180px panel and the button hung 33px past the edge. */
-          className="crew-panel__composer"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!draft.trim() || pending) return;
-            runSteer("message", draft.trim());
-          }}
-        >
-          <input
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder={copy.messageTo(agent.name)}
-            aria-label={copy.messageTo(agent.name)}
-            autoFocus
-            className="crew-panel__input"
-          />
-          <button
-            type="submit"
-            aria-label="Send message"
-            className="crew-panel__send"
+      {onSteer && !agent.subagent ? (
+        <PanelCollapse open={msgOpen}>
+          <form
+            /* min-w-0 on the form and the grid track: the panel is a grid whose
+               default `auto` column is sized by its content, so the input's
+               intrinsic width (~165px) plus the send button pushed the column to
+               201px inside a 180px panel and the button hung 33px past the edge. */
+            className="crew-panel__composer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!draft.trim() || pending) return;
+              runSteer("message", draft.trim());
+            }}
           >
-            <svg viewBox="0 0 16 16" className="crew-panel__send-glyph" fill="none" aria-hidden="true">
-              <path d="M8 13V3M4 7l4-4 4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-        </form>
-      )}
-    </div>
+            <input
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder={copy.messageTo(agent.name)}
+              aria-label={copy.messageTo(agent.name)}
+              autoFocus
+              className="crew-panel__input"
+            />
+            <button
+              type="submit"
+              aria-label="Send message"
+              className="crew-panel__send"
+              disabled={!draft.trim() || pending !== null}
+            >
+              <svg viewBox="0 0 16 16" className="crew-panel__send-glyph" fill="none" aria-hidden="true">
+                <path d="M8 13V3M4 7l4-4 4 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          </form>
+        </PanelCollapse>
+      ) : null}
+      </div>
+    </ArcTooltipProvider>
   );
 }
 
 /* white hairline button, 30px tall, equal fill on the row — as measured on the panel.
    Type: 13/18, no tracking. The old 12.5/500 with -0.075px tracking was tuned
    for Latin: at 12.5px a CJK glyph is only ~12px wide, so medium weight fills
-   the counters and the negative tracking pulls strokes into each other — 批准
-   rendered as a smudge. Chinese needs the extra pixel and the lighter weight.
+   the counters and the negative tracking pulls strokes into each other — e.g. the
+   Approve label rendered as a smudge. CJK text needs the extra pixel and lighter weight.
    Latin keeps medium: at the same size, a Latin 400 stem is visibly thinner
    than a CJK 400 stroke, so the two scripts need different weights to match.
 
@@ -1295,6 +1736,162 @@ function SteerButton({ label, onClick, pending = false }: { label: string; onCli
   );
 }
 
+/** Approval button: click approves this time (allow_once), long-press 0.8 seconds switches to
+    always allow (allow_always). Releasing after holding only rewinds the progress and does not
+    trigger approval; hover shows a tooltip hint. */
+const CREW_APPROVE_HOLD_MS = 800;
+/** Releasing after holding longer than this counts as "long-press cancel", not a normal click. */
+const CREW_APPROVE_CLICK_MS = 180;
+
+function ApprovalSelect({
+  pending,
+  onSelect,
+}: {
+  pending: CrewSteerAction | null;
+  onSelect: (action: CrewSteerAction) => void;
+}) {
+  const copy = useCopy();
+  const locale = useLocale();
+  const disabled = pending !== null;
+  const [holding, setHolding] = useState(false);
+  const fillRef = useRef<HTMLSpanElement>(null);
+  const rafRef = useRef<number | null>(null);
+  const downAtRef = useRef(0);
+  const holdingRef = useRef(false);
+  const longPressRef = useRef(false);
+  const cancelClickRef = useRef(false);
+
+  const cancelAnimation = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  const rewindFill = useCallback(() => {
+    const fill = fillRef.current;
+    if (!fill) return;
+    fill.style.transition = "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)";
+    fill.style.transform = "scaleX(0)";
+  }, []);
+
+  const endHold = useCallback((suppressClick = false) => {
+    holdingRef.current = false;
+    setHolding(false);
+    cancelAnimation();
+    if (suppressClick) cancelClickRef.current = true;
+    rewindFill();
+  }, [cancelAnimation, rewindFill]);
+
+  const startFill = () => {
+    const fill = fillRef.current;
+    if (!fill) return;
+    cancelAnimation();
+    fill.style.transition = "none";
+    fill.style.transform = "scaleX(0)";
+    const started = performance.now();
+    const tick = (now: number) => {
+      const elapsed = now - started;
+      const progress = Math.min(1, elapsed / CREW_APPROVE_HOLD_MS);
+      fill.style.transform = `scaleX(${progress})`;
+      if (progress >= 1) {
+        rafRef.current = null;
+        holdingRef.current = false;
+        setHolding(false);
+        longPressRef.current = true;
+        onSelect("approve_always");
+        return;
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  };
+
+  useEffect(() => {
+    if (disabled) endHold();
+  }, [disabled, endHold]);
+  useEffect(
+    () => () => {
+      cancelAnimation();
+    },
+    [cancelAnimation],
+  );
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (disabled || !e.isPrimary || e.button !== 0) return;
+    longPressRef.current = false;
+    cancelClickRef.current = false;
+    downAtRef.current = performance.now();
+    holdingRef.current = true;
+    setHolding(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    startFill();
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!holdingRef.current) return;
+    const box = e.currentTarget.getBoundingClientRect();
+    const slack = 24;
+    if (
+      e.clientX < box.left - slack ||
+      e.clientX > box.right + slack ||
+      e.clientY < box.top - slack ||
+      e.clientY > box.bottom + slack
+    ) {
+      endHold(true);
+    }
+  };
+
+  const onPointerUp = () => {
+    const wasHolding = holdingRef.current;
+    const heldMs = performance.now() - downAtRef.current;
+    endHold(false);
+    // Held for a while before release: treat as cancelling the long press, progress rewinds, and
+    // do not fire an extra click approval.
+    if (wasHolding && heldMs >= CREW_APPROVE_CLICK_MS) {
+      cancelClickRef.current = true;
+    }
+  };
+
+  const onClick = () => {
+    if (longPressRef.current || cancelClickRef.current) {
+      longPressRef.current = false;
+      cancelClickRef.current = false;
+      return;
+    }
+    if (!disabled) onSelect("approve");
+  };
+
+  return (
+    <ArcTooltipProvider delay={0} closeDelay={0}>
+      <ArcTooltip content={copy.approveHoldHint} side="top">
+        <button
+          type="button"
+          className="crew-btn crew-btn--select crew-approve-hold"
+          data-locale={locale}
+          data-holding={holding ? "" : undefined}
+          disabled={disabled}
+          aria-label={copy.approveHoldHint}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={() => endHold(true)}
+          onLostPointerCapture={() => {
+            if (holdingRef.current) endHold(true);
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+          onClick={onClick}
+        >
+          <span ref={fillRef} className="crew-approve-hold__fill" aria-hidden="true" />
+          <span className="crew-approve-hold__label">
+            {pending ? <Spinner size={12} /> : copy.action.approve}
+          </span>
+        </button>
+      </ArcTooltip>
+    </ArcTooltipProvider>
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Project switcher                                                   */
 /* ------------------------------------------------------------------ */
@@ -1303,14 +1900,33 @@ function ProjectSwitcher({
   projects,
   project,
   onProjectChange,
+  onDelete,
 }: {
   projects: CrewProject[];
   project: string;
   onProjectChange: (id: string) => void;
+  onDelete?: (id: string) => void | Promise<void>;
 }) {
   const copy = useCopy();
+  const [deletingID, setDeletingID] = useState<string | null>(null);
 
-  /* Arc's MorphSelect instead of a hand-rolled listbox.
+  const handleDelete = useCallback(
+    async (id: string) => {
+      if (!onDelete || deletingID) return;
+      setDeletingID(id);
+      try {
+        await onDelete(id);
+      } catch {
+        // The failure reason is already shown by the parent in the crew page error bar; swallow it
+        // here to avoid an unhandled rejection.
+      } finally {
+        setDeletingID(null);
+      }
+    },
+    [deletingID, onDelete],
+  );
+
+  /* MorphSelect instead of a hand-rolled listbox.
      The whole point of that component is the trigger *becoming* the list:
      it grows into the options surface, the highlight glides, and the chosen
      label lifts out of the list into the trigger. The old switcher swapped
@@ -1322,9 +1938,28 @@ function ProjectSwitcher({
   const items: MorphSelectItem[] = projects.map((p) => ({
     value: p.id,
     label: p.name,
-    /* Counts ride as meta rather than as part of the label, so the trigger
-       can keep the name at full weight and the numbers stay quiet. */
-    meta: <ProjectCounts project={p} />,
+    // trailing renders only in the open dropdown: real crews place a long-press delete button to
+    // the left of the check mark; count meta has been removed and is not shown in the list or trigger.
+    trailing:
+      p.deletable && onDelete ? (
+        <HoldToConfirmIconButton
+          className="chat-history__item-delete"
+          label={`长按删除 Crew：${p.name}`}
+          hint="长按 1 秒确认删除；键盘可按住空格或回车"
+          duration={1000}
+          icon={
+            <Trash2
+              className="size-3.5"
+              strokeWidth={1.7}
+              aria-hidden="true"
+            />
+          }
+          disabled={deletingID === p.id}
+          onConfirm={() => {
+            void handleDelete(p.id)
+          }}
+        />
+      ) : undefined,
     /* Searching is off for a short list, but keywords keep the counts
        findable if a project is ever added that makes the list long. */
     keywords: `${p.working ?? 0} ${p.needsYou ?? 0} ${p.failed ?? 0}`,
@@ -1374,38 +2009,156 @@ function ProjectSwitcher({
   );
 }
 
-/** working / needs-you / failed / done, each hidden when zero. */
-function ProjectCounts({ project }: { project: CrewProject }) {
+/* ------------------------------------------------------------------ */
+/* Run button                                                         */
+/* ------------------------------------------------------------------ */
+
+function RunCrewButton({
+  crewId,
+  runnable,
+  runActive,
+  runPaused,
+  onRun,
+}: {
+  crewId: string;
+  runnable: boolean;
+  runActive: boolean;
+  runPaused: boolean;
+  onRun: (id: string) => void | Promise<void>;
+}) {
+  const [starting, setStarting] = useState(false);
+  const disabled = !runnable || runActive || starting;
+  const busy = runActive || starting;
+
+  const handleClick = async () => {
+    if (disabled) return;
+    setStarting(true);
+    try {
+      await onRun(crewId);
+    } catch {
+      // The failure reason is shown by the parent in the crew page error bar.
+    } finally {
+      setStarting(false);
+    }
+  };
+
   return (
-    <span className="crew-switch__counts">
-      {project.working ? (
-        <span className="crew-switch__count">
-          <span className="crew-switch__dot" data-tone="ok" aria-hidden="true" />
-          {project.working}
-        </span>
-      ) : null}
-      {project.needsYou ? (
-        <span className="crew-switch__count crew-switch__count--warn">
-          <span className="crew-switch__dot" data-tone="warn" aria-hidden="true" />
-          {project.needsYou}
-        </span>
-      ) : null}
-      {project.failed ? (
-        <span className="crew-switch__count crew-switch__count--bad">
-          <span className="crew-switch__dot" data-tone="bad" aria-hidden="true" />
-          {project.failed}
-        </span>
-      ) : null}
-      {/* Done sits last and is the quietest of the four: it is a past fact,
-          not something asking for attention. Without it, a fully finished
-          crew showed no counts at all and read as "nothing loaded". */}
-      {project.done ? (
-        <span className="crew-switch__count crew-switch__count--done">
-          <span className="crew-switch__dot" data-tone="done" aria-hidden="true" />
-          {project.done}
-        </span>
-      ) : null}
-    </span>
+    <ArcButton
+      variant="primary"
+      className="crew-run-trigger"
+      disabled={disabled}
+      onClick={() => void handleClick()}
+      title={
+        !runnable
+          ? "Demo 仅用于演示，不能运行"
+          : busy
+            ? "Crew 正在运行"
+            : "运行 Crew"
+      }
+      aria-label="运行 Crew"
+      aria-busy={busy}
+    >
+      {runPaused ? (
+        <Pause className="crew-run-trigger__icon" aria-hidden="true" />
+      ) : busy ? (
+        <Loader2 className="crew-run-trigger__icon is-spinning" aria-hidden="true" />
+      ) : (
+        <Play className="crew-run-trigger__icon" aria-hidden="true" />
+      )}
+      <span>
+        {starting
+          ? "启动中…"
+          : runPaused
+            ? "已暂停"
+            : runActive
+              ? "运行中"
+              : "运行"}
+      </span>
+    </ArcButton>
+  );
+}
+
+function CrewPauseButton({
+  paused,
+  active,
+  onToggle,
+}: {
+  paused: boolean;
+  active: boolean;
+  onToggle: (paused: boolean) => void | Promise<void>;
+}) {
+  const [pending, setPending] = useState(false);
+  const disabled = !active || pending;
+  const handleClick = async () => {
+    if (disabled) return;
+    setPending(true);
+    try {
+      await onToggle(!paused);
+    } catch {
+      // The failure reason is shown by the parent in the crew page error bar.
+    } finally {
+      setPending(false);
+    }
+  };
+  const label = paused ? "继续 Crew" : "暂停 Crew";
+  return (
+    <ArcButton
+      variant="secondary"
+      className="crew-pause-trigger"
+      disabled={disabled}
+      onClick={() => void handleClick()}
+      title={label}
+      aria-label={label}
+    >
+      {paused ? (
+        <Play className="crew-run-trigger__icon" aria-hidden="true" />
+      ) : (
+        <Pause className="crew-run-trigger__icon" aria-hidden="true" />
+      )}
+    </ArcButton>
+  );
+}
+
+function CrewStopButton({
+  active,
+  onStop,
+}: {
+  active: boolean;
+  onStop: () => void | Promise<void>;
+}) {
+  const [pending, setPending] = useState(false);
+  const disabled = !active || pending;
+  const handleClick = async () => {
+    if (disabled) return;
+    setPending(true);
+    try {
+      await onStop();
+    } catch {
+      // The failure reason is shown by the parent in the crew page error bar.
+    } finally {
+      setPending(false);
+    }
+  };
+  const label = "结束 Crew";
+  return (
+    <ArcButton
+      variant="secondary"
+      className="crew-stop-trigger"
+      disabled={disabled}
+      onClick={() => void handleClick()}
+      title={label}
+      aria-label={label}
+    >
+      {pending ? (
+        <Loader2 className="crew-run-trigger__icon is-spinning" aria-hidden="true" />
+      ) : (
+        <Square
+          className="crew-run-trigger__icon crew-stop-trigger__icon"
+          fill="currentColor"
+          aria-hidden="true"
+        />
+      )}
+    </ArcButton>
   );
 }
 
@@ -1426,10 +2179,22 @@ export function AgentCrew({
   title,
   projects,
   project,
+  runs = [],
+  activeRunID = "",
+  onSelectRun,
   onProjectChange,
+  onProjectDelete,
+  onCreateRun,
+  onRunCrew,
+  runActive = false,
+  runPaused = false,
+  onPauseCrew,
+  onStopCrew,
+  sidebarOpen = false,
   locale = "en",
   onSteer,
   onRunAction,
+  onOpenReport,
   onSelect,
   formatCost,
   className = "",
@@ -1465,6 +2230,22 @@ export function AgentCrew({
   }, []);
 
   const order = useMemo(() => [root.id, ...entries.map((e) => e.agent.id)], [root.id, entries]);
+  const entryById = useMemo(
+    () => new Map(entries.map((e) => [e.agent.id, e])),
+    [entries],
+  );
+  const rootRef = useRef(root);
+  rootRef.current = root;
+  // Connector geometry only depends on node structure; live context/tool/duration changes should not trigger remeasurement.
+  const routeLayoutKey = useMemo(() => {
+    const ids: string[] = [];
+    const walk = (a: CrewAgent) => {
+      ids.push(a.id);
+      for (const c of a.children ?? []) walk(c);
+    };
+    walk(root);
+    return ids.join("\u0001");
+  }, [root]);
   const [focusId, setFocusId] = useState<string | null>(null);
 
   const onKeyDownCrew = (e: KeyboardEvent) => {
@@ -1485,12 +2266,422 @@ export function AgentCrew({
 
   /* ---------- card rects (for the top-layer dialog and the drawn routes) ---------- */
   const treeRef = useRef<HTMLDivElement>(null);
-  const getRect = useCallback(
-    (id: string): DOMRect | null => rectRefs.current.get(id)?.getBoundingClientRect() ?? null,
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const pendingFocusRef = useRef<string | null>(null);
+  /* Canvas-style viewport: the whole tree sits on a pannable, zoomable stage; toolbar and blank
+     drag do not change the card DOM layout, only transform, avoiding reflow. */
+  const reduceMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const reduceMotionRef = useRef(reduceMotion);
+  reduceMotionRef.current = reduceMotion;
+
+  /* Canvas-style viewport: the whole crew tree sits on a pannable, zoomable stage; camera state
+     advances frame by frame in refs (spring/inertia/flight), while React state only draws the
+     transform. Minimum zoom is the ratio where the whole tree just fits the viewport, so it never
+     shrinks into a tiny clump. */
+  const [zoom, setZoom] = useState(1);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const cameraRef = useRef<CrewCanvasCamera>({ zoom: 1, x: 0, y: 0 });
+  const applyCamera = useCallback(
+    (nextZoom: number, nextOffset: { x: number; y: number }) => {
+      const prev = cameraRef.current;
+      cameraRef.current = { zoom: nextZoom, x: nextOffset.x, y: nextOffset.y };
+      if (
+        Math.abs(nextZoom - prev.zoom) < 0.00001 &&
+        Math.abs(nextOffset.x - prev.x) < 0.01 &&
+        Math.abs(nextOffset.y - prev.y) < 0.01
+      ) {
+        return;
+      }
+      setZoom(nextZoom);
+      setOffset(nextOffset);
+    },
     [],
   );
+  const geometryNow = useCallback(
+    () => crewCanvasGeometry(canvasRef.current, treeRef.current),
+    [],
+  );
+  const zoomTargetRef = useRef(0); // log zoom target, chased by the spring
+  const zoomVelRef = useRef(0);
+  const zoomAnchorRef = useRef<{ x: number; y: number } | null>(null);
+  const lastWheelAtRef = useRef(0);
+  const wheelTimerRef = useRef<number | null>(null);
+  const panVelRef = useRef({ x: 0, y: 0 });
+  const flightRef = useRef<{
+    t0: number;
+    dur: number;
+    at: (t: number) => [number, number, number];
+    vw: number;
+    vh: number;
+    end: CrewCanvasCamera;
+    done?: () => void;
+  } | null>(null);
+  const cameraRafRef = useRef<number | null>(null);
+  const lastStepAtRef = useRef(0);
+  const stepCameraRef = useRef<(now: number, dt: number) => boolean>(() => false);
+  const [panning, setPanning] = useState(false);
+  /** Canvas tool: select mode clicks cards/selects, hand mode drags to pan the canvas. */
+  const [canvasTool, setCanvasTool] = useState<"select" | "pan">("select");
+  /** In select mode, holding Ctrl temporarily switches to hand mode and restores on release. */
+  const [ctrlHeld, setCtrlHeld] = useState(false);
+  const effectiveCanvasTool: "select" | "pan" =
+    canvasTool === "pan" || ctrlHeld ? "pan" : "select";
+  const suppressNextClickRef = useRef(false);
+  const panStateRef = useRef<{
+    id: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    samples: { x: number; y: number; t: number }[];
+  } | null>(null);
+  const userAdjustedRef = useRef(false);
+  const canvasSizeRef = useRef<{ w: number; h: number } | null>(null);
+  const prevSidebarOpenRef = useRef(sidebarOpen);
+  const clearWheelTimer = useCallback(() => {
+    if (wheelTimerRef.current !== null) {
+      window.clearTimeout(wheelTimerRef.current);
+      wheelTimerRef.current = null;
+    }
+  }, []);
+  useEffect(
+    () => () => {
+      clearWheelTimer();
+      if (cameraRafRef.current !== null) {
+        cancelAnimationFrame(cameraRafRef.current);
+        cameraRafRef.current = null;
+      }
+    },
+    [clearWheelTimer],
+  );
+  const wakeCamera = useCallback(() => {
+    if (cameraRafRef.current !== null) return;
+    const tick = (now: number) => {
+      cameraRafRef.current = null;
+      const prev = lastStepAtRef.current;
+      const dt = prev > 0 && now > prev ? (now - prev) / 1000 : 1 / 60;
+      lastStepAtRef.current = now;
+      if (stepCameraRef.current(now, dt)) wakeCamera();
+    };
+    cameraRafRef.current = window.requestAnimationFrame(tick);
+  }, []);
+  const haltCamera = useCallback(
+    (keepTarget = false) => {
+      clearWheelTimer();
+      flightRef.current = null;
+      panVelRef.current = { x: 0, y: 0 };
+      if (!keepTarget) {
+        zoomTargetRef.current = Math.log(cameraRef.current.zoom);
+        zoomVelRef.current = 0;
+        zoomAnchorRef.current = null;
+      }
+    },
+    [clearWheelTimer],
+  );
+  const stepCamera = useCallback(
+    (now: number, rawDt: number) => {
+      const g = geometryNow();
+      const flight = flightRef.current;
+      if (flight) {
+        const p = crewClamp((now - flight.t0) / flight.dur, 0, 1);
+        if (p >= 1) {
+          flightRef.current = null;
+          zoomTargetRef.current = Math.log(flight.end.zoom);
+          zoomVelRef.current = 0;
+          zoomAnchorRef.current = null;
+          panVelRef.current = { x: 0, y: 0 };
+          applyCamera(flight.end.zoom, { x: flight.end.x, y: flight.end.y });
+          flight.done?.();
+          return false;
+        }
+        const [cx, cy, w] = flight.at(crewEaseInOut(p));
+        const z = flight.vw / w;
+        applyCamera(z, {
+          x: flight.vw / 2 - cx * z,
+          y: flight.vh / 2 - cy * z,
+        });
+        zoomTargetRef.current = Math.log(z);
+        return true;
+      }
+      if (g.vw <= 2 || g.vh <= 2 || g.tw <= 0 || g.th <= 0) return false;
 
-  /* ---------- connector routes (measured, archify-style) ---------- */
+      const dt = rawDt > 0 && rawDt < 0.1 ? rawDt : 1 / 60;
+      const minLog = Math.log(g.minZoom);
+      const maxLog = Math.log(g.maxZoom);
+      let targetLog = zoomTargetRef.current;
+      if (now - lastWheelAtRef.current > CREW_WHEEL_RELEASE_MS) {
+        const clamped = crewClamp(targetLog, minLog, maxLog);
+        if (Math.abs(clamped - targetLog) > 1e-7) {
+          zoomTargetRef.current = clamped;
+          targetLog = clamped;
+        }
+      }
+      const effTargetLog =
+        targetLog > maxLog
+          ? maxLog + crewRubberBand(targetLog - maxLog, CREW_WHEEL_STRETCH)
+          : targetLog < minLog
+            ? minLog - crewRubberBand(minLog - targetLog, CREW_WHEEL_STRETCH)
+            : targetLog;
+
+      const cur = cameraRef.current;
+      let x = cur.x;
+      let y = cur.y;
+      let z = cur.zoom;
+      let zVel = zoomVelRef.current;
+      let pvx = panVelRef.current.x;
+      let pvy = panVelRef.current.y;
+      const sub = Math.max(1, Math.ceil(dt / (1 / 120)));
+      const h = dt / sub;
+      const settleAxis = (
+        pos: number,
+        vel: number,
+        range: [number, number],
+      ): { pos: number; vel: number } => {
+        let np = pos;
+        let nv = vel;
+        if (reduceMotionRef.current) {
+          return { pos: crewClamp(np, range[0], range[1]), vel: 0 };
+        }
+        const over =
+          np < range[0] ? np - range[0] : np > range[1] ? np - range[1] : 0;
+        if (over !== 0) {
+          nv +=
+            (-CREW_PAN_SPRING.stiffness * over - CREW_PAN_SPRING.damping * nv) *
+            h;
+          np += nv * h;
+          if (Math.abs(over) < 0.25 && Math.abs(nv) < 4) {
+            np = crewClamp(np, range[0], range[1]);
+            nv = 0;
+          }
+        } else if (nv !== 0) {
+          nv *= Math.exp(-3.6 * h);
+          np += nv * h;
+          if (Math.abs(nv) < 3) nv = 0;
+        }
+        return { pos: np, vel: nv };
+      };
+
+      for (let i = 0; i < sub; i++) {
+        const curLog = Math.log(z);
+        if (Math.abs(effTargetLog - curLog) > 1e-4 || Math.abs(zVel) > 0.001) {
+          let nextLog = effTargetLog;
+          if (!reduceMotionRef.current) {
+            zVel +=
+              (CREW_ZOOM_SPRING.stiffness * (effTargetLog - curLog) -
+                CREW_ZOOM_SPRING.damping * zVel) *
+              h;
+            nextLog = curLog + zVel * h;
+          } else {
+            zVel = 0;
+          }
+          const nextZoom = Math.exp(nextLog);
+          const anchor = zoomAnchorRef.current;
+          if (anchor) {
+            x = anchor.x - (anchor.x - x) * (nextZoom / z);
+            y = anchor.y - (anchor.y - y) * (nextZoom / z);
+          }
+          z = nextZoom;
+        } else if (zVel !== 0 || Math.abs(curLog - effTargetLog) > 1e-6) {
+          const nextZoom = Math.exp(effTargetLog);
+          const anchor = zoomAnchorRef.current;
+          if (anchor) {
+            x = anchor.x - (anchor.x - x) * (nextZoom / z);
+            y = anchor.y - (anchor.y - y) * (nextZoom / z);
+          }
+          z = nextZoom;
+          zVel = 0;
+        }
+        const range = crewCanvasOffsetRange(g, z);
+        const nextX = settleAxis(x, pvx, range.x);
+        x = nextX.pos;
+        pvx = nextX.vel;
+        const nextY = settleAxis(y, pvy, range.y);
+        y = nextY.pos;
+        pvy = nextY.vel;
+      }
+
+      zoomVelRef.current = zVel;
+      panVelRef.current = { x: pvx, y: pvy };
+      applyCamera(z, { x, y });
+
+      const finalRange = crewCanvasOffsetRange(g, z);
+      const zoomMoving =
+        Math.abs(effTargetLog - Math.log(z)) > 1e-4 || Math.abs(zVel) > 0.001;
+      const panMoving =
+        Math.abs(pvx) > 0.5 ||
+        Math.abs(pvy) > 0.5 ||
+        x < finalRange.x[0] - 0.05 ||
+        x > finalRange.x[1] + 0.05 ||
+        y < finalRange.y[0] - 0.05 ||
+        y > finalRange.y[1] + 0.05;
+      if (!zoomMoving && !panMoving) {
+        const snappedX = crewClamp(x, finalRange.x[0], finalRange.x[1]);
+        const snappedY = crewClamp(y, finalRange.y[0], finalRange.y[1]);
+        if (Math.abs(snappedX - x) > 0.001 || Math.abs(snappedY - y) > 0.001) {
+          applyCamera(z, { x: snappedX, y: snappedY });
+        }
+        panVelRef.current = { x: 0, y: 0 };
+        zoomVelRef.current = 0;
+        return false;
+      }
+      return true;
+    },
+    [applyCamera, geometryNow],
+  );
+  stepCameraRef.current = stepCamera;
+
+  const flyToCamera = useCallback(
+    (target: CrewCanvasCamera, done?: () => void) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const vw = canvas.clientWidth;
+      const vh = canvas.clientHeight;
+      clearWheelTimer();
+      zoomVelRef.current = 0;
+      panVelRef.current = { x: 0, y: 0 };
+      zoomAnchorRef.current = null;
+      const cur = cameraRef.current;
+      const same =
+        Math.abs(target.x - cur.x) * target.zoom < 0.5 &&
+        Math.abs(target.y - cur.y) * target.zoom < 0.5 &&
+        Math.abs(Math.log(cur.zoom / target.zoom)) < 0.002;
+      if (reduceMotionRef.current || same || vw <= 0 || vh <= 0) {
+        flightRef.current = null;
+        zoomTargetRef.current = Math.log(target.zoom);
+        zoomVelRef.current = 0;
+        applyCamera(target.zoom, { x: target.x, y: target.y });
+        done?.();
+        return;
+      }
+      const from: [number, number, number] = [
+        (vw / 2 - cur.x) / cur.zoom,
+        (vh / 2 - cur.y) / cur.zoom,
+        vw / cur.zoom,
+      ];
+      const to: [number, number, number] = [
+        (vw / 2 - target.x) / target.zoom,
+        (vh / 2 - target.y) / target.zoom,
+        vw / target.zoom,
+      ];
+      flightRef.current = {
+        t0: performance.now(),
+        dur: CREW_FLIGHT_MS,
+        at: crewZoomPath(from, to),
+        vw,
+        vh,
+        end: target,
+        done,
+      };
+      zoomTargetRef.current = Math.log(target.zoom);
+      wakeCamera();
+    },
+    [applyCamera, clearWheelTimer, wakeCamera],
+  );
+
+  const fitView = useCallback(
+    (animate = false) => {
+      const g = geometryNow();
+      if (g.vw <= 0 || g.vh <= 0 || g.tw <= 0 || g.th <= 0) return;
+      const z = g.fit;
+      const target: CrewCanvasCamera = {
+        zoom: z,
+        x: (g.vw - g.tw * z) / 2,
+        y: (g.vh - g.th * z) / 2,
+      };
+      if (animate) {
+        flyToCamera(target);
+        return;
+      }
+      haltCamera(false);
+      zoomTargetRef.current = Math.log(z);
+      applyCamera(z, { x: target.x, y: target.y });
+    },
+    [applyCamera, flyToCamera, geometryNow, haltCamera],
+  );
+
+  /** After closing the details panel, smoothly fit the canvas back to the whole crew tree (1.0×). */
+  const closeCard = useCallback(() => {
+    pendingFocusRef.current = null;
+    setOpenId(null);
+    userAdjustedRef.current = false;
+    fitView(true);
+  }, [fitView]);
+
+  /** Clicking a card: pans "card + details panel" as a whole to the canvas center.
+     Which side and how tall the panel is are measured by CrewPanel and passed back here to compute the target. */
+  const focusCard = useCallback(
+    (id: string, animate = true, panelHeight = 0) => {
+      const canvas = canvasRef.current;
+      const tree = treeRef.current;
+      const el = rectRefs.current.get(id);
+      if (!canvas || !tree || !el) return;
+      const g = geometryNow();
+      if (g.vw <= 0 || g.vh <= 0) return;
+      const treeRect = tree.getBoundingClientRect();
+      const screenScale =
+        tree.offsetWidth > 0 ? treeRect.width / tree.offsetWidth : 1;
+      const inv = screenScale > 0 ? 1 / screenScale : 1;
+      const r = el.getBoundingClientRect();
+      const cardW = r.width * inv;
+      const cardH = r.height * inv;
+      const wx = (r.left - treeRect.left + r.width / 2) * inv;
+      const wy = (r.top - treeRect.top + r.height / 2) * inv;
+      const cur = cameraRef.current;
+      const gap = 6;
+      const panelH = Math.max(0, panelHeight);
+      const unionW = Math.max(cardW, 180);
+      const unionH = cardH + gap + panelH;
+      // Ensure the card and panel together fit in the viewport (with margin around them), then decide focus zoom.
+      const edgePad = 32;
+      const fitUnion = Math.min(
+        g.maxZoom,
+        (g.vw - edgePad) / Math.max(unionW, 1),
+        panelH > 0 ? (g.vh - edgePad) / Math.max(unionH, 1) : g.maxZoom,
+      );
+      const desired = Math.max(cur.zoom, CREW_CANVAS_FOCUS_ZOOM);
+      const targetZoom = crewClamp(
+        Math.min(desired, fitUnion),
+        g.minZoom,
+        g.maxZoom,
+      );
+      // The panel hangs below the card by default: anchor at the card center and shift the union
+      // center down by (gap + panelHeight) / 2, so after vertical centering the card is above and
+      // the panel below.
+      const centerY = wy + (panelH > 0 ? (gap + panelH) / 2 : 0);
+      const range = crewCanvasOffsetRange(g, targetZoom);
+      const target: CrewCanvasCamera = {
+        zoom: targetZoom,
+        x: crewClamp(g.vw / 2 - wx * targetZoom, range.x[0], range.x[1]),
+        y: crewClamp(g.vh / 2 - centerY * targetZoom, range.y[0], range.y[1]),
+      };
+      if (animate) {
+        flyToCamera(target);
+        return;
+      }
+      haltCamera(false);
+      zoomTargetRef.current = Math.log(targetZoom);
+      applyCamera(targetZoom, { x: target.x, y: target.y });
+    },
+    [applyCamera, flyToCamera, geometryNow, haltCamera],
+  );
+  const handlePanelMeasure = useCallback(
+    (height: number) => {
+      const id = pendingFocusRef.current;
+      if (!id) return;
+      pendingFocusRef.current = null;
+      focusCard(id, true, height);
+    },
+    [focusCard],
+  );
+  const getRect = useCallback(
+    (id: string): DOMRect | null => rectRefs.current.get(id)?.getBoundingClientRect() ?? null,
+    // Recompute the panel's centering geometry after zoom/pan.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [zoom, offset.x, offset.y],
+  );
+
+  /* ---------- connector routes (measured) ---------- */
   /* Each connection is one orthogonal polyline between two card edges, with
      12px rounded corners and a 24px transparent hit rail. Geometry is
      measured from the rendered cards, so it follows any layout. */
@@ -1498,32 +2689,53 @@ export function AgentCrew({
     { id: string; points: Pt2[]; d: string; from: string; to: string }[]
   >([]);
   const [hoverRoute, setHoverRoute] = useState<string | null>(null);
+  const routesSigRef = useRef("");
 
   useLayoutEffect(() => {
     if (!wide) {
-      setRoutes([]);
+      routesSigRef.current = "";
+      setRoutes((prev) => (prev.length ? [] : prev));
       return;
     }
     const measure = () => {
       const tree = treeRef.current;
       if (!tree) return;
+      const treeRoot = rootRef.current;
       const origin = tree.getBoundingClientRect();
-      /* The routes live inside the tree, whose coordinate space is the tree's
-         own layout box. Every getBoundingClientRect below is relative to the
-         viewport, so the origin subtraction is all that is needed. */
+      /* After canvas zoom, getBoundingClientRect returns screen dimensions; SVG paths are in the
+         stage's unscaled coordinate system, so convert back to tree layout coordinates first. */
+      const screenScale =
+        tree.offsetWidth > 0 ? origin.width / tree.offsetWidth : 1;
+      const inv = screenScale > 0 ? 1 / screenScale : 1;
+      const cache = new Map<
+        string,
+        {
+          cx: number;
+          top: number;
+          bottom: number;
+          left: number;
+          right: number;
+        } | null
+      >();
       const rel = (id: string) => {
+        if (cache.has(id)) return cache.get(id) ?? null;
         const el = rectRefs.current.get(id);
-        if (!el) return null;
+        if (!el) {
+          cache.set(id, null);
+          return null;
+        }
         const r = el.getBoundingClientRect();
-        return {
-          cx: r.left - origin.left + r.width / 2,
-          top: r.top - origin.top,
-          bottom: r.bottom - origin.top,
-          left: r.left - origin.left,
-          right: r.right - origin.left,
+        const box = {
+          cx: (r.left - origin.left + r.width / 2) * inv,
+          top: (r.top - origin.top) * inv,
+          bottom: (r.bottom - origin.top) * inv,
+          left: (r.left - origin.left) * inv,
+          right: (r.right - origin.left) * inv,
         };
+        cache.set(id, box);
+        return box;
       };
-      const lead = rel(root.id);
+      const lead = rel(treeRoot.id);
       if (!lead) return;
 
       const next: { id: string; points: Pt2[]; d: string; from: string; to: string }[] = [];
@@ -1534,11 +2746,11 @@ export function AgentCrew({
 
       /* lead → each child: down from the lead's bottom edge, across the gap,
          down into the child's top edge */
-      for (const c of root.children ?? []) {
+      for (const c of treeRoot.children ?? []) {
         const t = rel(c.id);
         if (!t) continue;
         const y = lead.bottom + BUS_H / 2 - 4; /* the trunk sits in the gap */
-        push(root.id, c.id, [
+        push(treeRoot.id, c.id, [
           [lead.cx, lead.bottom - 2],
           [lead.cx, y],
           [t.cx, y],
@@ -1550,7 +2762,7 @@ export function AgentCrew({
          edge already on the gutter line (just left of the grand card), runs
          down, then bends right into the card's left edge — the pendant shape
          the original draws, with no horizontal run over the parent's tray */
-      for (const c of root.children ?? []) {
+      for (const c of treeRoot.children ?? []) {
         const p = rel(c.id);
         if (!p || !c.children?.length) continue;
         for (const g of c.children) {
@@ -1565,11 +2777,29 @@ export function AgentCrew({
           ]);
         }
       }
+      const sig = next
+        .map(
+          (r) =>
+            `${r.id}:${r.points
+              .map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`)
+              .join(";")}`,
+        )
+        .join("|");
+      if (sig === routesSigRef.current) return;
+      routesSigRef.current = sig;
       setRoutes(next);
     };
 
     /* measure after layout settles: a frame later covers font loading and
        the grid's first paint, which otherwise leaves the routes stale */
+    let raf = 0;
+    const scheduleMeasure = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    };
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
       measure();
@@ -1578,44 +2808,305 @@ export function AgentCrew({
 
     /* watch every card, not just the tree: the tree's own width is fixed, so
        a card resize (panel open, font swap) must still re-route */
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(scheduleMeasure);
     for (const el of rectRefs.current.values()) ro.observe(el);
     if (treeRef.current) ro.observe(treeRef.current);
-    window.addEventListener("resize", measure);
+    window.addEventListener("resize", scheduleMeasure);
 
     return () => {
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
+      cancelAnimationFrame(raf);
       ro.disconnect();
-      window.removeEventListener("resize", measure);
+      window.removeEventListener("resize", scheduleMeasure);
     };
-  }, [wide, root, entries]);
+  }, [wide, routeLayoutKey]);
 
+  /* When switching crews or when the run tree changes, fit the canvas to the viewport again:
+     when there are few cards keep 100% centered; when there are too many members to fit, shrink
+     automatically so all are visible. */
+  useLayoutEffect(() => {
+    userAdjustedRef.current = false;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      fitView();
+      raf2 = requestAnimationFrame(() => fitView());
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [root.id, wide, fitView]);
+
+  // In select mode, holding Ctrl temporarily switches to hand mode; releasing (or window blur)
+  // restores select mode. Ctrl inside inputs is not intercepted, to avoid conflicting with text
+  // selection/shortcuts.
+  useEffect(() => {
+    const isEditable = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Control" || isEditable(e.target)) return;
+      setCtrlHeld(true);
+    };
+    const onKeyUp = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Control") setCtrlHeld(false);
+    };
+    const reset = () => setCtrlHeld(false);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", reset);
+    document.addEventListener("visibilitychange", reset);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", reset);
+      document.removeEventListener("visibilitychange", reset);
+    };
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let raf = 0;
+    let treeChanged = false;
+    const onResize = () => {
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      const prev = canvasSizeRef.current;
+      canvasSizeRef.current = { w, h };
+      if (!userAdjustedRef.current || !prev) {
+        // The user has not manually adjusted the view: keep fitting the canvas, and re-center/rescale automatically when the sidebar toggles.
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => fitView());
+        return;
+      }
+      // The user has adjusted zoom/pan: when canvas size changes, keep the world point at the old
+      // viewport center fixed, then clamp zoom to the new [fit, max] range and position bounds so
+      // cards are not pushed offscreen.
+      if (w === prev.w && h === prev.h && !treeChanged) return;
+      const g = geometryNow();
+      const cur = cameraRef.current;
+      const worldCx = (prev.w / 2 - cur.x) / cur.zoom;
+      const worldCy = (prev.h / 2 - cur.y) / cur.zoom;
+      const z = crewClamp(cur.zoom, g.minZoom, g.maxZoom);
+      const range = crewCanvasOffsetRange(g, z);
+      const x = crewClamp(w / 2 - worldCx * z, range.x[0], range.x[1]);
+      const y = crewClamp(h / 2 - worldCy * z, range.y[0], range.y[1]);
+      applyCamera(z, { x, y });
+      zoomTargetRef.current = Math.log(z);
+      zoomVelRef.current = 0;
+      panVelRef.current = { x: 0, y: 0 };
+      zoomAnchorRef.current = null;
+    };
+    const ro = new ResizeObserver((entries) => {
+      treeChanged = entries.some((entry) => entry.target === treeRef.current);
+      onResize();
+      treeChanged = false;
+    });
+    ro.observe(canvas);
+    if (treeRef.current) ro.observe(treeRef.current);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [applyCamera, fitView, geometryNow]);
+
+  // When the right-hand return panel opens, fit the crew canvas smoothly to the new width and center.
+  // The panel itself has a 320ms expand transition; wait for the width to settle before flying back
+  // to the fitted view, avoiding target drift from both sides animating at once.
+  useEffect(() => {
+    const wasOpen = prevSidebarOpenRef.current;
+    prevSidebarOpenRef.current = sidebarOpen;
+    if (!sidebarOpen || wasOpen) return;
+    userAdjustedRef.current = true;
+    const timer = window.setTimeout(() => {
+      setOpenId(null);
+      fitView(true);
+    }, 340);
+    return () => window.clearTimeout(timer);
+  }, [sidebarOpen, fitView]);
+
+  // Wheel zoom (centered on the pointer, spring easing with elastic bounds): in select and hand
+  // modes the plain wheel behaves the same — zooming directly; Ctrl/Cmd + wheel also zooms.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      userAdjustedRef.current = true;
+      if (flightRef.current) haltCamera(false);
+      clearWheelTimer();
+      const g = geometryNow();
+      const minLog = Math.log(g.minZoom);
+      const maxLog = Math.log(g.maxZoom);
+      const rect = canvas.getBoundingClientRect();
+      zoomAnchorRef.current = {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+      };
+      zoomTargetRef.current = crewClamp(
+        zoomTargetRef.current - e.deltaY * CREW_WHEEL_ZOOM_STEP,
+        minLog - 0.7,
+        maxLog + 0.7,
+      );
+      lastWheelAtRef.current = performance.now();
+      panVelRef.current = { x: 0, y: 0 };
+      wheelTimerRef.current = window.setTimeout(() => {
+        wheelTimerRef.current = null;
+        const next = geometryNow();
+        zoomTargetRef.current = crewClamp(
+          zoomTargetRef.current,
+          Math.log(next.minZoom),
+          Math.log(next.maxZoom),
+        );
+        wakeCamera();
+      }, CREW_WHEEL_RELEASE_MS);
+      if (reduceMotionRef.current) {
+        clearWheelTimer();
+        zoomTargetRef.current = crewClamp(
+          zoomTargetRef.current,
+          minLog,
+          maxLog,
+        );
+        zoomVelRef.current = 0;
+      }
+      wakeCamera();
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, [clearWheelTimer, geometryNow, haltCamera, wakeCamera]);
+
+  const zoomBy = (factor: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    userAdjustedRef.current = true;
+    if (flightRef.current) haltCamera(false);
+    const g = geometryNow();
+    const lo = Math.log(g.minZoom);
+    const hi = Math.log(g.maxZoom);
+    zoomAnchorRef.current = {
+      x: canvas.clientWidth / 2,
+      y: canvas.clientHeight / 2,
+    };
+    clearWheelTimer();
+    zoomTargetRef.current = crewClamp(
+      zoomTargetRef.current + Math.log(factor),
+      lo,
+      hi,
+    );
+    lastWheelAtRef.current = 0;
+    panVelRef.current = { x: 0, y: 0 };
+    if (reduceMotionRef.current) zoomVelRef.current = 0;
+    wakeCamera();
+  };
+
+  const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    // Middle button pans in any mode; left button pans in hand mode (including holding Ctrl).
+    const canPan =
+      e.button === 1 || (e.button === 0 && effectiveCanvasTool === "pan");
+    if (!canPan) return;
+    // The toolbar lives inside the canvas node, but its own buttons must not be intercepted by hand mode.
+    const target = e.target as Element | null;
+    if (target?.closest(".sz-zoom")) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    e.preventDefault();
+    e.stopPropagation();
+    suppressNextClickRef.current = true;
+    userAdjustedRef.current = true;
+    haltCamera(false);
+    canvas.setPointerCapture(e.pointerId);
+    const cur = cameraRef.current;
+    panStateRef.current = {
+      id: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: cur.x,
+      origY: cur.y,
+      samples: [{ x: e.clientX, y: e.clientY, t: performance.now() }],
+    };
+    setPanning(true);
+  };
+
+  // Dragging in hand mode must not trigger card clicks/buttons; clicks are intercepted during capture.
+  const handleCanvasClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (effectiveCanvasTool !== "pan" && !suppressNextClickRef.current) return;
+    const target = e.target as Element | null;
+    if (target?.closest(".sz-zoom")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    suppressNextClickRef.current = false;
+  };
+
+  const handleCanvasPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const pan = panStateRef.current;
+    if (!pan || pan.id !== e.pointerId) return;
+    if (flightRef.current) haltCamera(false);
+    const g = geometryNow();
+    const zoom = cameraRef.current.zoom;
+    const range = crewCanvasOffsetRange(g, zoom);
+    const rawX = pan.origX + (e.clientX - pan.startX);
+    const rawY = pan.origY + (e.clientY - pan.startY);
+    applyCamera(zoom, {
+      x: crewBandOffset(rawX, range.x, CREW_CANVAS_PAN_BAND),
+      y: crewBandOffset(rawY, range.y, CREW_CANVAS_PAN_BAND),
+    });
+    const now = performance.now();
+    pan.samples.push({ x: e.clientX, y: e.clientY, t: now });
+    while (pan.samples.length > 2 && now - pan.samples[0].t > 90) {
+      pan.samples.shift();
+    }
+  };
+
+  const endCanvasPan = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const pan = panStateRef.current;
+    if (!pan || pan.id !== e.pointerId) return;
+    panStateRef.current = null;
+    setPanning(false);
+    if (!reduceMotionRef.current && pan.samples.length >= 2) {
+      const first = pan.samples[0];
+      const last = pan.samples[pan.samples.length - 1];
+      if (last.t > first.t && performance.now() - last.t < 70) {
+        const rate = 1000 / (last.t - first.t);
+        panVelRef.current = {
+          x: crewClamp((last.x - first.x) * rate, -5000, 5000),
+          y: crewClamp((last.y - first.y) * rate, -5000, 5000),
+        };
+      }
+    }
+    window.setTimeout(() => {
+      suppressNextClickRef.current = false;
+    }, 200);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if the pointer was already released.
+    }
+    wakeCamera();
+  };
 
   /* ---------- details ---------- */
-  const [openId, setOpenId] = useState<string | null>(null);
   const openAgent = openId === root.id ? root : entries.find((e) => e.agent.id === openId)?.agent;
 
   const openCard = (agent: CrewAgent) => {
     setFocusId(agent.id);
-    setOpenId((prev) => (prev === agent.id ? null : agent.id));
     onSelect?.(agent);
+    if (openId === agent.id) {
+      closeCard();
+      return;
+    }
+    pendingFocusRef.current = agent.id;
+    setOpenId(agent.id);
+    userAdjustedRef.current = true;
   };
 
-  /* Live ticking. It used to run only while a panel was open, because the
-     elapsed time appeared nowhere else. Now every card's foot plate carries
-     its own duration, so the clock has to run whenever ANY agent is working —
-     otherwise a running card's timer would sit frozen until you opened it. */
-  const [now, setNow] = useState(Date.now());
-  const anyWorking = useMemo(
-    () => [root, ...entries.map((e) => e.agent)].some((a) => a.status === "active"),
-    [root, entries],
-  );
-  useEffect(() => {
-    if (!anyWorking) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [anyWorking]);
+  /* Live ticking only matters while the details panel is open; the panel now owns
+     its own ticker so the whole crew canvas is not re-rendered every second. */
 
   /* pointerdown anywhere outside the open panel closes it, unless it lands on
      another card — whose own click switches the panel, so closing first would
@@ -1636,13 +3127,13 @@ export function AgentCrew({
       if (t.closest(".crew-dialog")) return;
       /* outside the panel: a card under the pointer takes over (its click
          switches the panel); anything else closes it */
-      const card = t.closest("[data-agent-id]") as HTMLElement | null;
-      if (!card) setOpenId(null);
+      const card = t.closest("[data-agent-id], .crew-branch__card") as HTMLElement | null;
+      if (!card) closeCard();
     };
     window.addEventListener("pointerdown", onDown);
     return () => window.removeEventListener("pointerdown", onDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openId, root, entries]);
+  }, [openId, closeCard]);
 
   /* return focus to the card when its details close */
   useEffect(() => {
@@ -1658,9 +3149,9 @@ export function AgentCrew({
     return onSteer?.(agent, action, message);
   };
 
-  /* ---------- 运行级动作（接受 / 丢弃） ---------- */
-  /* 单独的状态而不是复用 steer 的：这两个动作作用在整次运行上，
-     失败信息也该显示在运行条旁边，而不是某张卡片的详情面板里。 */
+  /* ---------- run-level actions (accept / discard) ---------- */
+  /* Separate state rather than reusing steer's: these two actions apply to the whole run,
+     and their failure message should appear beside the run bar, not inside a card's details panel. */
   const [runBusy, setRunBusy] = useState<CrewRunAction | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
 
@@ -1801,12 +3292,28 @@ export function AgentCrew({
      agent that isn't there. The last event per sender wins. */
   const dispatches = useMemo(() => {
     const known = new Map<string, string>([[root.id, root.name]]);
-    entries.forEach((e) => known.set(e.agent.id, e.agent.name));
+    /* A dispatch is a live fact, not a historical one: once the sender has
+       finished there is nothing being handed over any more. Without this the
+       lead kept pointing at its last receiver long after the run was done. */
+    const live = new Set<string>();
+    const note = (a: CrewAgent) => {
+      known.set(a.id, a.name);
+      if (
+        a.status === "active" ||
+        a.status === "pending" ||
+        a.status === "waiting" ||
+        a.status === "paused"
+      ) {
+        live.add(a.id);
+      }
+    };
+    note(root);
+    entries.forEach((e) => note(e.agent));
 
     const out = new Map<string, CrewDispatch>();
     /* a seeded dispatch on the tree is the baseline … */
     const seed = (a: CrewAgent) => {
-      if (a.dispatch && known.has(a.dispatch)) {
+      if (a.dispatch && live.has(a.id) && known.has(a.dispatch)) {
         out.set(a.id, { to: known.get(a.dispatch)!, label: a.dispatchLabel });
       }
       a.children?.forEach(seed);
@@ -1814,7 +3321,7 @@ export function AgentCrew({
     seed(root);
     /* … and a live event for the same sender replaces it */
     for (const h of handoffs) {
-      if (!known.has(h.from) || !known.has(h.to)) continue;
+      if (!live.has(h.from) || !known.has(h.to)) continue;
       out.set(h.from, { to: known.get(h.to)!, label: h.label });
     }
     return out;
@@ -1854,21 +3361,27 @@ export function AgentCrew({
 
   /* ---------- render ---------- */
   const showSwitcher = projects && projects.length > 0 && onProjectChange;
+  const fitScale = crewCanvasGeometry(canvasRef.current, treeRef.current).fit;
+  const zoomRatio = zoom / (fitScale > 0 ? fitScale : 1);
+  const zoomReadout = `${zoomRatio < 9.95 ? zoomRatio.toFixed(1) : Math.round(zoomRatio)}×`;
 
-  const slotProps = (a: CrewAgent) => ({
-    agent: a,
-    now,
-    depth: a.id === root.id ? 0 : entries.find((e) => e.agent.id === a.id)?.depth ?? 1,
-    col: a.id === root.id ? 0 : entries.find((e) => e.agent.id === a.id)?.col ?? 0,
-    open: openId === a.id,
-    tabbable: a.id === root.id,
-    onOpen: openCard,
-    registerFocus,
-    registerRect,
-    dispatch: dispatches.get(a.id),
-  });
+  const slotProps = (a: CrewAgent) => {
+    const entry = entryById.get(a.id)
+    return {
+      agent: a,
+      depth: a.id === root.id ? 0 : (entry?.depth ?? 1),
+      col: a.id === root.id ? 0 : (entry?.col ?? 0),
+      open: openId === a.id,
+      tabbable: a.id === root.id,
+      onOpen: openCard,
+      registerFocus,
+      registerRect,
+      dispatch: dispatches.get(a.id),
+    }
+  }
 
   return (
+    <ArcTooltipProvider>
     <LocaleContext.Provider value={locale}>
       <CopyContext.Provider value={copy}>
         <section
@@ -1877,22 +3390,83 @@ export function AgentCrew({
         >
           {/* header */}
           <header className="crew-header">
-            <div className="crew-header__title">
-              {showSwitcher ? (
-                <ProjectSwitcher projects={liveProjects!} project={project!} onProjectChange={onProjectChange} />
-              ) : (
-                title && <h2 className="crew-header__heading">{title}</h2>
-              )}
-            </div>
+            {showSwitcher ? (
+              <div className="crew-header__switcher-row">
+                <ProjectSwitcher
+                  projects={liveProjects!}
+                  project={project!}
+                  onProjectChange={onProjectChange}
+                  onDelete={onProjectDelete}
+                />
+                <CrewRunSwitcher
+                  runs={runs}
+                  activeRunID={activeRunID}
+                  locale={locale}
+                  onSelectRun={onSelectRun}
+                  onAddRun={
+                    onCreateRun && project
+                      ? () => onCreateRun(project)
+                      : undefined
+                  }
+                  addRunDisabled={
+                    runActive ||
+                    liveProjects?.find((p) => p.id === project)?.runnable ===
+                      false
+                  }
+                />
+                {onRunCrew ? (
+                  <RunCrewButton
+                    crewId={project!}
+                    runnable={
+                      liveProjects?.find((p) => p.id === project)?.runnable !==
+                      false
+                    }
+                    runActive={runActive}
+                    runPaused={runPaused}
+                    onRun={onRunCrew}
+                  />
+                ) : null}
+                {onPauseCrew && runActive ? (
+                  <CrewPauseButton
+                    paused={runPaused}
+                    active={runActive}
+                    onToggle={onPauseCrew}
+                  />
+                ) : null}
+                {onStopCrew && runActive ? (
+                  <CrewStopButton active={runActive} onStop={onStopCrew} />
+                ) : null}
+              </div>
+            ) : title ? (
+              <div className="crew-header__title">
+                <h2 className="crew-header__heading">{title}</h2>
+              </div>
+            ) : null}
           </header>
 
-      {/* tree */}
-      <div ref={treeRef} role="tree" aria-label={title ?? copy.projects} className="crew-tree">
+      {/* tree: placed on a zoomable/pannable canvas stage, with the toolbar floating at the bottom right */}
+      <div
+        ref={canvasRef}
+        className="crew-canvas"
+        data-tool={effectiveCanvasTool}
+        data-panning={panning ? "" : undefined}
+        onPointerDownCapture={handleCanvasPointerDown}
+        onClickCapture={handleCanvasClickCapture}
+        onPointerMove={handleCanvasPointerMove}
+        onPointerUp={endCanvasPan}
+        onPointerCancel={endCanvasPan}
+      >
+        <div
+          className="crew-canvas__stage"
+          style={{
+            transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})`,
+          }}
+        >
+          <div ref={treeRef} role="tree" aria-label={title ?? copy.projects} className="crew-tree">
         {/* connector routes: one orthogonal polyline per connection, drawn
-            under the cards with 12px rounded corners (archify's language).
-            A live handoff runs archify's Ambient Flow along them: the first
-            hop departs at once, each following hop waits for the previous
-            comet to land (relay choreography). */}
+            under the cards with 12px rounded corners. A live handoff runs a flow along them:
+            the first hop departs at once, each following hop waits for the previous comet to
+            land (relay choreography). */}
         {wide && routes.length > 0 && (
           <svg
             className="crew-routes"
@@ -1950,14 +3524,15 @@ export function AgentCrew({
           </svg>
         )}
 
-        {/* lead */}
-        <div className="crew-lead">
-          <CardSlot {...slotProps(root)} size="lead" />
-        </div>
+        {/* Accept / discard this run's merge result.
+            Shown only when these actions are meaningful: a merge result is waiting to be accepted
+            (acceptable), or it has already been accepted (accepted, showing only the state and no
+            buttons).
 
-        {/* 接受 / 丢弃这次运行的合并结果。
-            只在这两个动作有意义时出现：有合并结果等着接受（acceptable），
-            或者已经接受过（accepted，此时只显示状态，不再给按钮）。 */}
+            Positioned **above** the lead card: it is the run's "conclusion", and reading the
+            conclusion before the cards below is the natural reading order. When placed below the
+            cards, the user had to scan the whole tree before seeing the buttons, by which point
+            attention had dispersed. */}
         {onRunAction && (root.acceptable || root.accepted) ? (
           <div className="crew-runbar">
             {root.accepted ? (
@@ -1998,6 +3573,11 @@ export function AgentCrew({
             {runError ? <span className="crew-runbar__err">{runError}</span> : null}
           </div>
         ) : null}
+
+        {/* lead */}
+        <div className="crew-lead">
+          <CardSlot {...slotProps(root)} size="lead" />
+        </div>
 
         {childCount === 0 ? null : wide ? (
           /* ---- wide: children side by side ---- */
@@ -2047,23 +3627,108 @@ export function AgentCrew({
             ))}
           </ul>
         )}
+          </div>
+        </div>
+
+        <ArcTooltipProvider>
+          <div className="sz-zoom" role="group" aria-label="画布缩放">
+            <ArcTooltip
+              content={canvasTool === "pan" ? "切换到光标模式" : "切换到抓手模式"}
+              side="top"
+            >
+              <button
+                type="button"
+                className={`sz-icon-btn${canvasTool === "pan" ? " is-active" : ""}`}
+                onClick={() =>
+                  setCanvasTool((prev) => (prev === "pan" ? "select" : "pan"))
+                }
+                aria-label={canvasTool === "pan" ? "切换到光标模式" : "切换到抓手模式"}
+              >
+                {canvasTool === "pan" ? (
+                  <Hand size={14} strokeWidth={2} />
+                ) : (
+                  <MousePointer2 size={14} strokeWidth={2} />
+                )}
+              </button>
+            </ArcTooltip>
+            <ArcTooltip content="缩小画布" side="top">
+              <button
+                type="button"
+                className="sz-icon-btn"
+                onClick={() => zoomBy(1 / 1.2)}
+                aria-label="缩小画布"
+              >
+                <Minus size={14} strokeWidth={2} />
+              </button>
+            </ArcTooltip>
+            <ArcTooltip content="重置为 1.0×" side="top">
+              <button
+                type="button"
+                className="sz-readout"
+                onClick={() => {
+                  userAdjustedRef.current = false;
+                  setOpenId(null);
+                  fitView(true);
+                }}
+                aria-label="重置缩放为 1.0×"
+              >
+                {zoomReadout}
+              </button>
+            </ArcTooltip>
+            <ArcTooltip content="放大画布" side="top">
+              <button
+                type="button"
+                className="sz-icon-btn"
+                onClick={() => zoomBy(1.2)}
+                aria-label="放大画布"
+              >
+                <Plus size={14} strokeWidth={2} />
+              </button>
+            </ArcTooltip>
+            <ArcTooltip content="适应画布" side="top">
+              <button
+                type="button"
+                className="sz-icon-btn"
+                onClick={() => {
+                  userAdjustedRef.current = false;
+                  setOpenId(null);
+                  fitView(true);
+                }}
+                aria-label="适应画布"
+              >
+                <Maximize2 size={13} strokeWidth={2} />
+              </button>
+            </ArcTooltip>
+          </div>
+        </ArcTooltipProvider>
       </div>
 
         {/* the single details panel — anchored to the one open card, never two */}
         <CrewPanel
           agent={openAgent ?? null}
           anchorId={openId}
-          now={now}
           costFmt={costFmt}
           onSteer={handleSteer}
-          onClose={() => setOpenId(null)}
+          onClose={closeCard}
           getRect={getRect}
+          zoom={zoom}
+          onPanelMeasure={handlePanelMeasure}
+          onOpenReport={
+            openAgent && onOpenReport
+              ? () =>
+                  onOpenReport(
+                    openAgent.id === root.id
+                      ? `${root.id}:summary`
+                      : `${openAgent.id}:report`,
+                  )
+              : undefined
+          }
           dispatch={openId ? dispatches.get(openId) : undefined}
         />
 
-        {/* 屏幕阅读器实时播报区：交接和干预动作会写进这里。
-            用内联样式而不是类名 —— 这个类名项目里从未定义过，
-            这个 div 之前是按普通块级元素渲染的，文字直接显示在页面上。 */}
+        {/* Screen-reader live region: handoffs and steering actions are written here.
+            Inline styles instead of a class name — the class was never defined in this project, so
+            this div previously rendered as a normal block element and the text showed on the page. */}
         <div
           role="status"
           aria-live="polite"
@@ -2084,6 +3749,7 @@ export function AgentCrew({
         </section>
       </CopyContext.Provider>
     </LocaleContext.Provider>
+    </ArcTooltipProvider>
   );
 }
 
@@ -2106,9 +3772,16 @@ function Branch({
   const base = { ...childProps, open: false, dispatch: undefined };
   return (
     <div className="crew-branch">
-      {/* the card box is fixed 244px wide 鈥?centered in its grid column so
-          connectors drawn at the column centers still meet the card */}
-      <div className="crew-branch__card">
+      {/* the card box is fixed 244px wide — centered in its grid column so connectors drawn at the
+          column centers still meet the card */}
+      <div
+        className="crew-branch__card"
+        onClick={(e) => {
+          const target = e.target as Element | null;
+          if (target?.closest(".crew-slot")) return;
+          childProps.onOpen(agent);
+        }}
+      >
         <CardSlot {...childProps} size="child" />
       </div>
       {kids.length ? (
@@ -2130,7 +3803,7 @@ function Branch({
   );
 }
 
-/* card only 鈥?the details panel is a single crew-level instance (CrewPanel) */
+/* card only — the details panel is a single crew-level instance (CrewPanel) */
 export function CardSlot({
   agent,
   size,
@@ -2158,7 +3831,9 @@ export function CardSlot({
     <div
       ref={(el) => registerRect(agent.id, el)}
       data-agent-id={agent.id}
+      data-subagent={agent.subagent ? "" : undefined}
       className="crew-slot"
+      onClick={() => onOpen(agent)}
     >
       <AgentCard
         agent={agent}
@@ -2175,58 +3850,112 @@ export function CardSlot({
   );
 }
 
-/* the details panel 鈥?ONE instance for the whole crew, anchored to whichever
+/* the details panel — ONE instance for the whole crew, anchored to whichever
    card is open, so no two panels can ever exist at the same time */
 export function CrewPanel({
   agent,
   anchorId,
-  now,
   costFmt,
   onSteer,
   onClose,
   getRect,
+  zoom,
+  onPanelMeasure,
+  onOpenReport,
   dispatch,
 }: {
   agent: CrewAgent | null;
   anchorId: string | null;
-  now: number;
   costFmt: (n: number) => string;
   onSteer?: AgentCrewProps["onSteer"];
   onClose: () => void;
   getRect: (id: string) => DOMRect | null;
+  /** Current canvas zoom: card rects are screen-sized, so the panel scales by the same factor
+      to keep its width consistent with the card (.crew-slot). */
+  zoom: number;
+  /** The panel reports its real height after laying out at the target width, so the canvas can center "card + panel". */
+  onPanelMeasure?: (height: number) => void;
+  /** Clicking a report/summary in the panel: jump to the corresponding message in the right sidebar. */
+  onOpenReport?: () => void;
   /** the same dispatch the card shows, so the panel tells the same story */
   dispatch?: CrewDispatch;
 }) {
   const dlgRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; width: number; up: boolean } | null>(null);
+  const [pos, setPos] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    scale: number;
+  } | null>(null);
 
-  /* keep the panel the card's width minus 4, centred on it, under the card (or above, flipped) */
+  /* The details panel owns its elapsed-time ticker so only the panel re-renders
+     each second, never the whole crew canvas. */
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    if (!agent || agent.status !== "active") return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [agent?.id, agent?.status, agent?.started, agent?.ended]);
+
+  /* Keep the panel the card's full width and scale it with the canvas camera,
+     so it visually matches the card (.crew-slot) while focused or zoomed. */
   useLayoutEffect(() => {
     if (!agent || !anchorId) {
       setPos(null);
       return;
     }
+    let disposed = false;
     const update = () => {
+      if (disposed) return;
       const r = getRect(anchorId);
       if (!r) return;
-      /* the panel is the card's width minus 4, centred on it, 6px below 鈥?as measured */
-      const width = Math.max(180, r.width - 4);
-      let left = r.left + (r.width - width) / 2;
-      left = Math.min(Math.max(left, 12), window.innerWidth - width - 12);
+      const scale = zoom > 0 ? zoom : 1;
+      const naturalWidth = r.width / scale;
+      const width = Math.max(180, naturalWidth);
+      const visualWidth = width * scale;
+      const visualLeft = Math.min(
+        Math.max(r.left + (r.width - visualWidth) / 2, 12),
+        window.innerWidth - visualWidth - 12,
+      );
+      const left = visualLeft + (visualWidth - width) / 2;
+
       const dh = dlgRef.current?.offsetHeight ?? 220;
-      const spaceBelow = window.innerHeight - r.bottom;
-      const up = spaceBelow < dh + 12 && r.top > dh + 12;
-      const top = up ? r.top - dh - 6 : r.bottom + 6;
-      setPos({ left, top: Math.max(top, 12), width, up });
+      const gap = 6 * scale;
+      // The details panel always opens downward from the bottom of the card, never flipping above
+      // the card for lack of space below.
+      const top = r.bottom + gap;
+      setPos((prev) =>
+        prev &&
+        Math.abs(prev.left - left) < 0.01 &&
+        Math.abs(prev.top - top) < 0.01 &&
+        Math.abs(prev.width - width) < 0.01 &&
+        Math.abs(prev.scale - scale) < 0.0001
+          ? prev
+          : { left, top, width, scale },
+      );
+      // Only after the width is applied to the DOM does the measured height match the final line
+      // wrapping; then report it to the canvas to center the card and panel together.
+      const appliedWidth = dlgRef.current?.offsetWidth ?? 0;
+      if (onPanelMeasure && Math.abs(appliedWidth - width) <= 1) {
+        onPanelMeasure(dh);
+      }
     };
     update();
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
+    let ro: ResizeObserver | null = null;
+    if (dlgRef.current) {
+      ro = new ResizeObserver(update);
+      ro.observe(dlgRef.current);
+    }
     return () => {
+      disposed = true;
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
+      ro?.disconnect();
     };
-  }, [agent, anchorId, getRect]);
+  }, [agent, anchorId, getRect, zoom, pos?.width, onPanelMeasure]);
 
   if (!agent) return null;
   return createPortal(
@@ -2237,6 +3966,9 @@ export function CrewPanel({
         left: pos?.left,
         top: pos?.top,
         width: pos?.width,
+        transform: pos ? `scale(${pos.scale})` : undefined,
+        transformOrigin: "top center",
+        willChange: "transform",
         visibility: pos ? "visible" : "hidden",
       }}
       className="crew-panel-anchor"
@@ -2252,7 +3984,7 @@ export function CrewPanel({
         defaultCostFormat={costFmt}
         onSteer={onSteer}
         onClose={onClose}
-        up={pos?.up ?? false}
+        onOpenReport={onOpenReport}
         dispatch={dispatch}
       />
     </div>,

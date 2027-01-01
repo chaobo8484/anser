@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,156 +12,437 @@ import (
 	"time"
 )
 
-// 以下结构体的 JSON 字段名必须与 frontend/src/components/ui/agent-crew.tsx
-// 里的 CrewAgent / CrewTool / CrewApproval / CrewProject 完全一致，
-// 前端才能直接渲染。
-// 注意：CrewAgent 的 logo / modelLogo 是 ReactNode，无法由 Go 提供，故省略；
-// 图标统一通过 icon（AgentIconName 字符串）表达。
+// The JSON field names of the following structs must exactly match
+// CrewAgent / CrewTool / CrewApproval / CrewProject in frontend/src/components/ui/agent-crew.tsx
+// so the frontend can render them directly.
+// Note: CrewAgent's logo / modelLogo are ReactNode and cannot be provided by Go, so they are omitted;
+// icons are expressed uniformly via icon (the AgentIconName string).
 
-// CrewTool 是 agent 当前正在调用的工具。
+// CrewTool is a tool the agent is currently calling.
 type CrewTool struct {
 	Name   string `json:"name"`
 	Active bool   `json:"active,omitempty"`
+	// Non-empty Source means this is an MCP / plugin call ("mcp" or "plugin");
+	// the frontend shows an icon for it in the card footer; empty means an ordinary built-in tool.
+	Source string `json:"source,omitempty"`
 }
 
-// CrewApproval 是 waiting 状态的 agent 待批准的动作。
+// CrewTimelineStep is one tool-call record in this agent run,
+// used for the full tool timeline in the right-hand handoff message.
+type CrewTimelineStep struct {
+	ID       string    `json:"id,omitempty"`
+	Tool     string    `json:"tool,omitempty"`
+	Activity string    `json:"activity"`
+	Detail   string    `json:"detail,omitempty"`
+	Time     int64     `json:"time,omitempty"`
+	Done     bool      `json:"done,omitempty"`
+	OK       bool      `json:"ok,omitempty"`
+	Diff     *ToolDiff `json:"diff,omitempty"`
+	Output   string    `json:"output,omitempty"`
+}
+
+// CrewApproval is an action awaiting approval for an agent in waiting state.
 type CrewApproval struct {
 	Summary string   `json:"summary"`
 	Detail  []string `json:"detail,omitempty"`
+	// AllowAlways means this permission request offered an allow_always option,
+	// so the frontend can show "Always allow".
+	AllowAlways bool `json:"allowAlways,omitempty"`
 }
 
-// CrewAgent 是 crew 树上的一个节点。
+// CrewAgent is a node on the crew tree.
 type CrewAgent struct {
-	ID           string        `json:"id"`
-	Name         string        `json:"name"`
-	Model        string        `json:"model,omitempty"`
-	Icon         string        `json:"icon,omitempty"`
-	Status       string        `json:"status"`
-	Activity     string        `json:"activity,omitempty"`
-	Error        string        `json:"error,omitempty"`
-	Context      float64       `json:"context,omitempty"`
-	ContextLimit int           `json:"contextLimit,omitempty"`
-	Tools        []CrewTool    `json:"tools,omitempty"`
-	Task         string        `json:"task,omitempty"`
-	Approval     *CrewApproval `json:"approval,omitempty"`
-	Dispatch     string        `json:"dispatch,omitempty"`
-	Started      int64         `json:"started,omitempty"`
-	Ended        int64         `json:"ended,omitempty"`
-	Cost         float64       `json:"cost,omitempty"`
-	// Branch / Commit 是这个节点提交到哪、提交号是什么。
-	// 空表示没有提交（无改动，或项目不是 git）。
-	// 前端不用它们，但运行记录和合并都靠它们溯源。
+	ID               string        `json:"id"`
+	Name             string        `json:"name"`
+	Model            string        `json:"model,omitempty"`
+	ModelLabel       string        `json:"modelLabel,omitempty"`
+	Icon             string        `json:"icon,omitempty"`
+	Status           string        `json:"status"`
+	Activity         string        `json:"activity,omitempty"`
+	Error            string        `json:"error,omitempty"`
+	Context          float64       `json:"context,omitempty"`
+	ContextUsed      int           `json:"contextUsed,omitempty"`
+	ContextLimit     int           `json:"contextLimit,omitempty"`
+	ContextEstimated bool          `json:"contextEstimated,omitempty"`
+	Tools            []CrewTool    `json:"tools,omitempty"`
+	Task             string        `json:"task,omitempty"`
+	Approval         *CrewApproval `json:"approval,omitempty"`
+	Dispatch         string        `json:"dispatch,omitempty"`
+	Started          int64         `json:"started,omitempty"`
+	Ended            int64         `json:"ended,omitempty"`
+	Cost             float64       `json:"cost,omitempty"`
+	// Branch / Commit record which branch this node committed to and the commit hash.
+	// Empty means no commit (no changes, or not a git project).
+	// The frontend doesn't use them, but run records and merges rely on them for tracing.
 	Branch string `json:"branch,omitempty"`
 	Commit string `json:"commit,omitempty"`
-	// Acceptable 表示这次运行有合并结果等着被接受。
-	// 只出现在主控节点上，前端据此决定要不要显示「接受」。
+	// Acceptable means this run has a merge result waiting to be accepted.
+	// Only appears on the lead node; the frontend uses it to decide whether to show "Accept".
 	Acceptable bool `json:"acceptable,omitempty"`
-	// Accepted 表示已经被接受过了，按钮应当消失。
-	Accepted bool        `json:"accepted,omitempty"`
-	Children []CrewAgent `json:"children,omitempty"`
+	// Accepted means it has already been accepted; the button should disappear.
+	Accepted bool `json:"accepted,omitempty"`
+	// Report is the latest report this node gave to lead (for members), or the final summary to the user (for lead).
+	Report string `json:"report,omitempty"`
+	// Tokens is the cumulative token count (across model rounds), used for run budget stats.
+	Tokens int `json:"tokens,omitempty"`
+	// Timeline is the tool-call record across this agent's whole run (in occurrence order).
+	Timeline []CrewTimelineStep `json:"timeline,omitempty"`
+	// Board is the messages on the shared board for this run (team collaboration record).
+	Board    []CrewBoardPost `json:"board,omitempty"`
+	Children []CrewAgent     `json:"children,omitempty"`
+	// Subagent marks this node as a model-spawned subagent (not a Crew team member).
+	// The frontend treats it as a read-only card and hides steer / retry member actions.
+	Subagent bool `json:"subagent,omitempty"`
+	// Cancelable means this subagent supports individual cancellation (ACP native sub-session).
+	Cancelable bool `json:"cancelable,omitempty"`
 }
 
-// CrewProject 是切换器里的一个项目。
+// CrewProject is one project in the switcher.
 //
-// 三个计数字段由后端统计各自的 crew 树得出，这样切换器里每个项目都能显示
-// 自己的状态，而不只是当前打开的那个。前端 AgentCrew 仍会用实际渲染出的树
-// 覆盖当前项目的计数（见 liveProjects）—— 那份是实时的，后端这份是列表快照，
-// 两者不会打架：当前项目以渲染结果为准，其余项目只有后端这份。
+// The three count fields are computed by the backend from each crew tree, so every project
+// in the switcher can show its own state, not only the currently open one. The frontend
+// AgentCrew still overrides the current project's counts with the actually rendered tree
+// (see liveProjects) — that one is live, while the backend one is a list snapshot. They
+// don't conflict: the current project uses the rendered result, the other projects only
+// have the backend snapshot.
 type CrewProject struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Working  int    `json:"working,omitempty"`
 	NeedsYou int    `json:"needsYou,omitempty"`
 	Failed   int    `json:"failed,omitempty"`
-	// Done 只用来区分「整个 crew 已跑完」和「还没开始」：
-	// 两者在前端都是零个运行中、零个待处理、零个失败，
-	// 不给这个计数的话，一个全部完成的项目在菜单里看起来像空的。
+	// Done only distinguishes "the whole crew has finished" from "not started yet":
+	// both show zero running, zero pending, zero failed in the frontend;
+	// without this count, a fully completed project looks empty in the menu.
 	Done int `json:"done,omitempty"`
-	// Live 标记这是一个真实的运行，而不是内置演示树。
-	// 前端据此决定能不能「停止」它。
+	// Live marks this as a real run rather than the built-in demo tree.
+	// The frontend uses it to decide whether it can "Stop" it.
 	Live bool `json:"live,omitempty"`
 }
 
-// crewNode 是一个运行中的节点。它把「图里的位置」和「运行时的状态」
-// 放在一起，因为这两者总是成对出现 —— 单独的图没有意义。
+// crewNode is a running node. It keeps "position in the graph" and "runtime state"
+// together, because the two always appear in pairs — a graph alone is meaningless.
 type crewNode struct {
-	id    string
-	name  string
-	role  string
-	task  string
-	// model 是这个节点实际要用的模型，构造时按角色解析好存进来。
-	// 不在 snapshot 里现算，是因为那是热路径（每秒都在跑），
-	// 而且解析需要读服务级的配置。
+	id   string
+	name string
+	role string
+	task string
+	// model is the model this node will actually use, resolved by role at construction
+	// time and stored. Not computed in snapshot because that's a hot path (runs every
+	// second), and resolution needs service-level config.
 	model string
 
 	mu    sync.Mutex
 	state RunState
-	// cancel 用来停掉这个节点。nil 表示还没启动或已经结束。
+	// cancel stops this node. nil means not started yet or already finished.
 	cancel context.CancelFunc
-	// branch 是这个节点提交到的分支，空表示没有提交（无改动或非 git）。
+	// branch is the branch this node committed to; empty means no commit (no changes or non-git).
 	branch string
-	// commit 是提交号，用于运行记录和合并时的溯源。
+	// commit is the commit hash, used for run records and merge tracing.
 	commit string
+	// icon overrides the role-inferred icon (in new scheduling, members show the icon of their agent).
+	icon string
+	// report is the text the member most recently reported back to lead, or lead's final summary.
+	report string
+	// approval is the current ACP permission request awaiting user approval. When non-nil
+	// the snapshot shows waiting; after approvalCh receives the user choice,
+	// awaitCrewPermission returns it to the agent.
+	approval      *CrewApproval
+	approvalCh    chan string
+	approveOption string
+	declineOption string
+	alwaysOption  string
+	// paused / stopped are set by Steer: when paused the scheduling loop waits for resume;
+	// when stopped the current turn is cancelled and stays stopped.
+	paused  bool
+	stopped bool
+	// interrupted marks the current turn as cancelled by Steer (to distinguish failure from pause/resume).
+	interrupted bool
+	// pendingMessages are supplementary instructions the user sent to this agent in the panel;
+	// merged into the prompt on the next assembly and then cleared.
+	pendingMessages []string
+	// lastProgress is the time (ms) of the most recent model event/tool call.
+	// The stall guard uses it to judge whether a still-running node has been idle too long.
+	lastProgress int64
+	// pauseNote is the reason shown on the activity line when auto-paused (empty for manual pause).
+	pauseNote string
+	// subagentCtrl is the controller available in the current turn to cancel ACP native subagents.
+	subagentCtrl *SubagentController
+	// timeline is the tool-call timeline retained across turns for this node.
+	timeline []CrewTimelineStep
+	// agent is the coding agent id this node uses; lastWorkdir is the working directory
+	// of the last run; used when members ask each other directly to start a question-only session.
+	agent       string
+	lastWorkdir string
+	// lastSpec saves the last executed Spec, used for "retry" after failure/stop.
+	lastSpec    Spec
+	hasLastSpec bool
+	// boardSeen is the sequence number of board messages already injected into this node's prompt (P2.5 incremental injection).
+	boardSeen int64
 }
 
-// snapshot 把节点当前状态转成前端结构。
+// ModelContextLimit returns the known model context window size; unknown returns 0.
+func (c *CrewService) ModelContextLimit(model string) int {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return 0
+	}
+	c.limitsMu.RLock()
+	limit := c.modelLimits[model]
+	c.limitsMu.RUnlock()
+	if limit > 0 {
+		return limit
+	}
+	// Runtime usage_update hasn't reported this model yet: look up
+	// limit.context in the opencode model catalog, so the Crew card immediately has
+	// the total window size after switching models.
+	if limit := lookupCatalogModelContextLimit(model); limit > 0 {
+		return limit
+	}
+	if limit := lookupAgentModelContextLimit("", model); limit > 0 {
+		return limit
+	}
+	return parseModelContextWindow(model)
+}
+
+// rememberModelContextLimit remembers the model context window size reported by the agent.
+func (c *CrewService) rememberModelContextLimit(model string, limit int) {
+	model = strings.TrimSpace(model)
+	if model == "" || limit <= 0 {
+		return
+	}
+	c.limitsMu.Lock()
+	if c.modelLimits == nil {
+		c.modelLimits = map[string]int{}
+	}
+	if c.modelLimits[model] == limit {
+		c.limitsMu.Unlock()
+		return
+	}
+	c.modelLimits[model] = limit
+	crewSettingsMu.Lock()
+	st := loadCrewSettings()
+	if st.ModelContextLimits == nil {
+		st.ModelContextLimits = map[string]int{}
+	}
+	st.ModelContextLimits[model] = limit
+	saveCrewSettings(st)
+	crewSettingsMu.Unlock()
+	c.limitsMu.Unlock()
+}
+
+// snapshot converts the node's current state into the frontend structure.
 func (n *crewNode) snapshot() CrewAgent {
 	n.mu.Lock()
 	st := n.state
+	model := n.model
+	if st.Model != "" {
+		model = st.Model
+	}
 	tools := append([]CrewTool(nil), st.Tools...)
+	subs := append([]SubagentState(nil), st.Subagents...)
 	branch, commit := n.branch, n.commit
+	icon, report := n.icon, n.report
+	approval := cloneCrewApproval(n.approval)
+	timeline := append([]CrewTimelineStep(nil), n.timeline...)
 	n.mu.Unlock()
 
+	if icon == "" {
+		icon = iconForRole(n.role)
+	}
+	status := st.Status
+	activity := st.Activity
+	if approval != nil {
+		status = "waiting"
+		activity = "等待批准"
+	}
+
+	var children []CrewAgent
+	if len(subs) > 0 {
+		children = make([]CrewAgent, 0, len(subs))
+		for _, sa := range subs {
+			childStatus := sa.Status
+			if childStatus == "" {
+				childStatus = "active"
+			}
+			childActivity := sa.Activity
+			if childActivity == "" {
+				childActivity = "运行中"
+			}
+			children = append(children, CrewAgent{
+				ID:         "sub:" + n.id + ":" + sa.ID,
+				Name:       sa.Name,
+				Model:      model,
+				ModelLabel: modelDisplayLabel(model),
+				Icon:       icon,
+				Status:     childStatus,
+				Activity:   childActivity,
+				Error:      sa.Error,
+				Task:       sa.Task,
+				Started:    sa.Started,
+				Ended:      sa.Ended,
+				Subagent:   true,
+				Cancelable: !strings.HasPrefix(sa.ID, "tool:"),
+			})
+		}
+	}
+
 	return CrewAgent{
-		ID:           n.id,
-		Name:         n.name,
-		Model:        n.model,
-		Icon:         iconForRole(n.role),
-		Status:       st.Status,
-		Activity:     st.Activity,
-		Error:        st.Error,
-		Context:      st.Context,
-		ContextLimit: st.ContextLimit,
-		Tools:        tools,
-		Task:         n.task,
-		Started:      st.Started,
-		Ended:        st.Ended,
-		Cost:         st.Cost,
-		Branch:       branch,
-		Commit:       commit,
+		ID:               n.id,
+		Name:             n.name,
+		Model:            model,
+		ModelLabel:       modelDisplayLabel(model),
+		Icon:             icon,
+		Status:           status,
+		Activity:         activity,
+		Error:            st.Error,
+		Context:          st.Context,
+		ContextUsed:      st.ContextUsed,
+		ContextLimit:     st.ContextLimit,
+		ContextEstimated: st.ContextEstimated,
+		Tools:            tools,
+		Task:             n.task,
+		Approval:         approval,
+		Started:          st.Started,
+		Ended:            st.Ended,
+		Cost:             st.Cost,
+		Branch:           branch,
+		Commit:           commit,
+		Report:           report,
+		Tokens:           st.Tokens,
+		Timeline:         timeline,
+		Children:         children,
 	}
 }
 
-// crewRun 是一次 crew 运行。
+// crewRun is one crew run.
 type crewRun struct {
 	id      string
 	project string
+	// crewID is the id of the Crew definition this run is based on (in new scheduling, lead dispatches members).
+	crewID  string
 	goal    string
 	root    string
 	started int64
-	// store 管理这次运行的产物。节点之间只通过它交接。
+	// store manages this run's artifacts. Nodes hand off only through it.
 	store *ArtifactStore
-	// graph 是任务图，由 execute 建好后存进来。
+	// graph is the task graph, built by execute and stored here.
 	graph *TaskGraph
-	// maxParallel 是同时执行的节点上限。
-	// 1 表示串行；0 或负数按 1 处理。
+	// maxParallel is the upper limit of nodes executing simultaneously.
+	// 1 means serial; 0 or negative is treated as 1.
 	maxParallel int
 
 	mu    sync.RWMutex
 	nodes []*crewNode
-	// lead 是主控节点。前端把树的根画成主控卡片，
-	// 其余节点作为它的子节点并排。
+	// lead is the lead node. The frontend draws the tree root as the lead card,
+	// with the other nodes side by side as its children.
 	lead *crewNode
-	// accepted 表示这次运行的合并结果已经被接到用户分支上。
+	// leadDef is the lead agent / model config for this run.
+	leadDef CrewLead
+	// assignments records every task lead dispatched and the members' reports.
+	assignments []CrewAssignment
+	// handoffSeq generates increasing ids for dispatch/report events (the frontend uses them to trigger line pulses).
+	handoffSeq int
+	// handoffs stores all handoff events of this run. When the frontend switches away and
+	// back, it uses this to restore the handoff timeline in the right panel instead of
+	// being left with an empty state.
+	handoffs []CrewHandoff
+	// finalAnswer is lead's final summary to the user.
+	finalAnswer string
+	// cancel cancels the whole run's scheduling loop (the lead loop itself).
+	cancel context.CancelFunc
+	// accepted means this run's merge result has already been merged into the user's branch.
 	//
-	// 记下来是为了防止重复接受：第二次接受会把同一个合并
-	// 再做一遍，产生一个空合并提交，而且用户会以为又有新改动。
+	// Recorded to prevent double accept: a second accept would redo the same merge,
+	// producing an empty merge commit, and the user would think there are new changes.
 	accepted bool
-	// acceptedSHA 是接受后的提交号，用于展示。
+	// acceptedSHA is the commit hash after accept, for display.
 	acceptedSHA string
+	// guard is the run guard settings snapshotted when this run started.
+	guard CrewGuardLimits
+	// guardReason, when non-empty, is why this run was forcibly ended by the budget guard.
+	guardReason string
+	// done is closed when the scheduling loop exits, to stop guard patrol.
+	done chan struct{}
+	// prepared marks a run created without being executed yet (paused until the user resumes it).
+	prepared bool
+	// guardOnce starts the guardrail watchdog at most once (deferred until a prepared run is resumed).
+	guardOnce sync.Once
+	// reportSeq generates increasing numbers for member full-report files.
+	reportSeq int
+	// logMu serializes appends to events.jsonl.
+	logMu sync.Mutex
+	// askMu/askCount limit direct member-to-member questions per run.
+	askMu    sync.Mutex
+	askCount int
+	// leadWorkspace is lead's isolated workspace, so the lead doesn't modify the user project dir directly.
+	leadWorkspace *Workspace
+	// Merge/integration state (when the lead-driven Crew ends, merge member branches into
+	// anser/<run-id>/merged for Accept / Discard).
+	mergeStatus    string // "" | done | needs_review | failed | discarded
+	mergeBranch    string
+	mergeMessage   string
+	mergedBranches []string
+	// endedLogged guarantees the run_ended event is written only once, and persisted before state is externally visible.
+	endedLogged bool
+	// ticketID / assignmentID point to the ticket and current execution attempt in SQLite.
+	ticketID          string
+	assignmentID      string
+	assignmentAttempt int
+	// recoveryNote is the hint attached to the agent on restart recovery / retry.
+	recoveryNote string
+	// P2: run-associated source / thread / subscription, and the thread context injected into the prompt.
+	threadID       string
+	sourceID       string
+	subscriptionID string
+	mandateID      string
+	threadContext  string
+	// boardDisabled disables the team board (takes effect for new runs); default is disabled.
+	boardDisabled bool
+	// Run-level shared board (P2.5): members share progress, findings, failed hypotheses and help requests.
+	boardMu  sync.Mutex
+	board    []CrewBoardPost
+	boardSeq int64
+	// ticketFinalized guarantees the final Report / Ticket state is written only once at wrap-up.
+	ticketFinalized bool
 }
 
-// nodeIDs 按声明顺序返回节点 id。
+// crewRunMeta is the P2 association info when triggering a run (source / thread / context / fixed project dir).
+type crewRunMeta struct {
+	ThreadID       string
+	SourceID       string
+	SubscriptionID string
+	MandateID      string
+	ThreadContext  string
+	Root           string
+}
+
+// CrewHandoff is a handoff record produced when lead dispatches or a member reports.
+// It is used both for live events and for restoring the side-panel timeline after switching Crew.
+type CrewHandoff struct {
+	ID    string `json:"id"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Label string `json:"label,omitempty"`
+	Time  int64  `json:"time,omitempty"`
+}
+
+// CrewAssignment is a dispatch record of one task to a member and its report.
+type CrewAssignment struct {
+	ID           string   `json:"id"`
+	WorkerID     string   `json:"workerId"`
+	WorkerName   string   `json:"workerName"`
+	Instruction  string   `json:"instruction"`
+	Report       string   `json:"report,omitempty"`
+	Branch       string   `json:"branch,omitempty"`
+	Commit       string   `json:"commit,omitempty"`
+	ChangedFiles []string `json:"changedFiles,omitempty"`
+	Status       string   `json:"status"`
+	Started      int64    `json:"started,omitempty"`
+	Ended        int64    `json:"ended,omitempty"`
+}
+
+// nodeIDs returns node ids in declaration order.
 func (r *crewRun) nodeIDs() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -171,74 +453,161 @@ func (r *crewRun) nodeIDs() []string {
 	return out
 }
 
-// CrewService 向前端提供 crew 树。
+// CrewService provides the crew tree to the frontend.
 //
-// 现在有两条数据来源：
-//   - 内置演示树（web-shop / api-server / docs-site），用于界面开发；
-//   - 真实运行（Start 之后产生），状态来自实际跑着的 agent 进程。
+// There are two data sources now:
+//   - Built-in demo tree (demo), for UI development;
+//   - Real runs (produced after Start), state comes from actually running agent processes.
 //
-// 两者用同一个 CrewAgent 结构，前端不需要区分。演示树的价值是
-// 在没有 API key、没有网络时也能把界面调完。
+// Both use the same CrewAgent structure; the frontend doesn't need to distinguish.
+// The value of the demo tree is being able to finish UI work with no API key and no network.
 type CrewService struct {
-	mu   sync.RWMutex
-	now  func() time.Time
-	// active 记录当前选中的项目，供 Snapshot() 无参调用时使用。
-	// 前端也会显式传 projectID，这里只是给「没传」的情况兜底。
+	mu  sync.RWMutex
+	now func() time.Time
+	// active records the currently selected project, used when Snapshot() is called without args.
+	// The frontend also passes projectID explicitly; this is only the fallback for "not passed".
 	active string
-	// runs 是进行中和已结束的运行，键是 project id。
+	// runs holds active and finished runs, keyed by project id.
 	runs map[string]*crewRun
-	// adapter 是 agent 后端。测试时替换成假的。
+	// store is the SQLite run state database (Ticket / Assignment / Report).
+	// When it can't be opened it is nil, and Crew falls back to pure in-memory; tests don't touch the user config db.
+	store *crewStore
+	// recoveryMu serializes restart recovery scans, to avoid multiple triggers recovering the same Ticket.
+	recoveryMu sync.Mutex
+	// archived holds historical runs loaded from disk (.anser/runs/<id>/record.json),
+	// so old run results can still be selected and viewed in run records after restart.
+	archiveMu   sync.Mutex
+	archiveRoot string
+	archived    map[string]*crewRunArchive
+	// demo is the mutable state of the built-in demo Crew (Steer operations need to see changes).
+	demo *CrewAgent
+	// adapter is the agent backend. Replaced with a fake in tests.
 	adapter Adapter
-	// repoRoot 是项目根目录，工作区建在它下面。
+	// acpAdapter is the agent backend used by the lead scheduling loop (goes through ACP,
+	// supports per-member agent selection). Replaced with a fake in tests; falls back to
+	// the real ACPAdapter when nil.
+	acpAdapter Adapter
+	// repoRoot is the project root; workspaces are created under it.
 	repoRoot string
-	// models 是角色到模型的映射，空表示用 agent 的默认模型。
+	// modelLimits is known model context window sizes, keyed by model id.
+	limitsMu    sync.RWMutex
+	modelLimits map[string]int
+	// models is the role-to-model mapping; empty means use the agent's default model.
 	models map[string]string
-	// maxParallel 是默认并行度。0 表示串行。
+	// maxParallel is the default parallelism. 0 means serial.
 	//
-	// 默认串行是刻意的：并行只在写集不相交时安全，而「不相交」
-	// 需要每个任务声明 Writes。没声明的任务之间一律视为可能冲突，
-	// 所以不声明就等于串行。要并行就显式打开。
+	// Serial by default is deliberate: parallelism is only safe when write sets are
+	// disjoint, and "disjoint" requires every task to declare Writes. Undeclared tasks
+	// are always considered potentially conflicting, so no declaration means serial.
+	// To parallelize, enable it explicitly.
 	maxParallel int
-	// resolveConflicts 决定冲突时是否让 agent 试一次。
+	// Run guard: per-run cost/token/duration limits, plus the auto-pause threshold for a node with no progress.
+	guardMu sync.RWMutex
+	guard   CrewGuardLimits
+
+	// resolveConflicts decides whether to let an agent try once on conflict.
 	//
-	// 默认开着：多数冲突是机械的，让人来做是浪费他的时间。
-	// 但 agent 的解决必须被检查（见 crewconflict.go），
-	// 所以这个开关只控制「试不试」，不控制「信不信」——
-	// 检查永远执行。
+	// Enabled by default: most conflicts are mechanical, and making a human do it wastes
+	// their time. But the agent's resolution must be checked (see crewconflict.go), so
+	// this switch only controls "whether to try", not "whether to trust" — the check always runs.
 	resolveConflicts bool
+	// boardDisabled disables the team board (takes effect for new runs), for A/B comparison evaluation.
+	boardDisabled bool
 }
 
-// NewCrewService 创建服务。now 可注入，便于测试。
+// NewCrewService creates the service. now is injectable for testing.
 func NewCrewService() *CrewService {
-	root, _ := os.Getwd()
-	return &CrewService{
-		now:      time.Now,
-		active:   "web-shop",
-		runs:     make(map[string]*crewRun),
-		adapter:  &OpenCodeAdapter{},
-		repoRoot: root,
-		// 默认让 agent 试解冲突：多数冲突是机械的。
-		resolveConflicts: true,
+	// The default workspace always exists and is writable; a directory the user explicitly
+	// picked last time and that still exists takes priority.
+	root := defaultInitialWorkspace()
+
+	/* Restore the last used working directory.
+	 *
+	 * Without restoring: every startup falls back to the install dir, and crew creates
+	 * worktrees, branches and .anser in the target dir — the user would have to go to
+	 * settings and set it again each time, and if they forget, Anser's own source dir
+	 * is treated as the project.
+	 *
+	 * Verify the directory still exists before restoring: the user may have deleted or
+	 * moved that project. If it doesn't exist, fall back to the default workspace so
+	 * Crew can still be built without a selected workspace. */
+	if st := loadCrewSettings(); st.WorkDir != "" {
+		if info, err := os.Stat(st.WorkDir); err == nil && info.IsDir() {
+			root = st.WorkDir
+		}
 	}
+	if root == "" {
+		root, _ = os.Getwd()
+	}
+
+	demoStarted := time.Now().Add(-12 * time.Minute).UnixMilli()
+	demo := demoTree(demoStarted)
+	limits := map[string]int{}
+	for model, limit := range loadCrewSettings().ModelContextLimits {
+		if model != "" && limit > 0 {
+			limits[model] = limit
+		}
+	}
+	var store *crewStore
+	if path := crewStorePath(); path != "" {
+		if st, err := openCrewStore(path); err == nil {
+			store = st
+		} else {
+			log.Printf("打开 Crew 状态库失败（退回内存运行记录）: %v", err)
+		}
+	}
+	svc := &CrewService{
+		now:         time.Now,
+		active:      "demo",
+		runs:        make(map[string]*crewRun),
+		store:       store,
+		demo:        &demo,
+		adapter:     &OpenCodeAdapter{},
+		acpAdapter:  &ACPAdapter{},
+		repoRoot:    root,
+		modelLimits: limits,
+		guard:       loadCrewGuardLimits(),
+		// Default: let the agent try to resolve conflicts: most are mechanical.
+		resolveConflicts: true,
+		// Team board is opt-in and disabled by default; setting applies to subsequent new runs.
+		boardDisabled: !loadCrewSettings().BoardEnabled,
+	}
+	svc.gcProjectStorage(root)
+	// After startup, wait for first-screen loading to finish before recovering the last
+	// interrupted run, to avoid competing for window init resources.
+	if store != nil {
+		time.AfterFunc(crewRecoveryDelay, func() {
+			svc.recoverInterruptedTickets()
+		})
+	}
+	return svc
 }
 
-// Projects 返回可切换的项目列表。
-// 顺序即切换器里的显示顺序，第一个是默认选中项。
+// Projects returns the switchable project list.
+// Order is display order in the switcher; the first is selected by default.
 //
-// 每个项目带上自己的状态计数：切换器要在每一行都显示该 crew 的
-// 运行中 / 待处理 / 失败数量，而不只是当前打开的那个。
-// 计数来自各自快照出的树，所以和打开该项目后看到的卡片一致。
+// Each project carries its own status counts: the switcher shows running / needs-attention /
+// failed counts on every row, not only the currently open one. Counts come from each project's
+// own snapshot tree, so they match the cards seen after opening that project.
 func (c *CrewService) Projects() []CrewProject {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
+	// Only one demo project.
+	//
+	// There used to be three (web-shop / api-server / docs-site) to cover different
+	// tree shapes (multi-level, flat, single node). But their value was only during
+	// development — in real use the user sees their own runs, and the extra two demo
+	// entries just made the project switcher noisy, plus one more "is this a real run or
+	// an example" decision.
+	//
+	// We keep one because: when no run is available, the UI must not be empty.
+	// One demo project is enough to prove "the tree can render".
 	defs := []CrewProject{
-		{ID: "web-shop", Name: "web-shop"},
-		{ID: "api-server", Name: "api-server"},
-		{ID: "docs-site", Name: "docs-site"},
+		{ID: "demo", Name: "Demo"},
 	}
 
-	// 真实运行排在前面：它们是用户刚发起的，应该先看到。
+	// Real runs come first: they were just started by the user and should be seen first.
 	live := make([]CrewProject, 0, len(c.runs))
 	for id, run := range c.runs {
 		run.mu.RLock()
@@ -253,18 +622,18 @@ func (c *CrewService) Projects() []CrewProject {
 			case "waiting":
 				p.NeedsYou++
 			case "needs_review":
-				// 冲突要人处理，和 waiting 同一个桶：
-				// 从用户视角看，「需要我」就是「需要我」，
-				// 不管是等审批还是等选一边。
+				// Conflicts need human handling, same bucket as waiting:
+				// from the user's view, "needs me" is "needs me",
+				// whether waiting for approval or choosing a side.
 				p.NeedsYou++
 			case "failed":
 				p.Failed++
 			case "done":
 				p.Done++
 			case "skipped":
-				// 跳过也算「了结」：一个全部跳过的运行不该在菜单里
-				// 看起来像还没开始。但它不增加任何人的负担，
-				// 所以只记进 Done 这个「已了结」的桶里。
+				// Skipped also counts as "settled": a run where everything was skipped shouldn't
+				// look not-started in the menu. But it doesn't burden anyone,
+				// so it only goes into the Done ("settled") bucket.
 				p.Done++
 			}
 		}
@@ -275,11 +644,16 @@ func (c *CrewService) Projects() []CrewProject {
 	defs = append(live, defs...)
 
 	for i := range defs {
-		// 真实运行的计数已经在上面算过，跳过演示树的统计。
+		// Real runs' counts were computed above; skip demo tree stats.
 		if defs[i].Live {
 			continue
 		}
-		tree := treeFor(defs[i].ID, 0)
+		var tree CrewAgent
+		if c.demo != nil {
+			tree = cloneCrewAgent(*c.demo)
+		} else {
+			tree = treeFor(0)
+		}
 		defs[i].Working = countStatus(tree, "active")
 		defs[i].NeedsYou = countStatus(tree, "waiting")
 		defs[i].Failed = countStatus(tree, "failed")
@@ -288,7 +662,7 @@ func (c *CrewService) Projects() []CrewProject {
 	return defs
 }
 
-// countStatus 统计树里处于某个状态的节点数，含根节点。
+// countStatus counts nodes in the given state in the tree, including the root.
 func countStatus(node CrewAgent, status string) int {
 	n := 0
 	if node.Status == status {
@@ -300,8 +674,8 @@ func countStatus(node CrewAgent, status string) int {
 	return n
 }
 
-// Snapshot 返回当前 crew 树的根节点。
-// projectID 为空时用当前选中项，方便前端首次加载时少传一个参数。
+// Snapshot returns the root node of the current crew tree.
+// When projectID is empty, uses the current selection, so the frontend can omit one arg on first load.
 func (c *CrewService) Snapshot(projectID string) CrewAgent {
 	c.mu.Lock()
 	if projectID != "" {
@@ -309,22 +683,36 @@ func (c *CrewService) Snapshot(projectID string) CrewAgent {
 	}
 	active := c.active
 	run := c.runs[active]
+	if run == nil && c.demo == nil {
+		started := c.now().Add(-12 * time.Minute).UnixMilli()
+		tree := demoTree(started)
+		c.demo = &tree
+	}
+	var demo CrewAgent
+	if run == nil && c.demo != nil {
+		refreshDemoCosts(c.demo)
+		demo = cloneCrewAgent(*c.demo)
+	}
 	c.mu.Unlock()
 
-	// 真实运行优先：同一个 project id 下，跑着的比演示数据可信。
+	// Real runs take priority: under the same project id, a running run is more trustworthy than demo data.
 	if run != nil {
 		return run.snapshot()
 	}
+	if active != "demo" {
+		if arc := c.lookupArchivedRun(active); arc != nil {
+			return cloneCrewAgent(arc.Tree)
+		}
+	}
 
-	started := c.now().Add(-12 * time.Minute).UnixMilli()
-	return treeFor(active, started)
+	return demo
 }
 
-// snapshot 把一次运行转成前端要的树。
+// snapshot converts a run into the tree the frontend wants.
 //
-// 形状固定为「主控 + 若干子节点」：主控是这次运行本身，
-// 子节点是实际干活的 agent。这个形状和演示树一致，
-// 所以前端的布局、连线、卡片全都不用改。
+// Shape is fixed as "lead + several children": lead is the run itself, children are
+// the agents actually doing the work. This shape matches the demo tree, so the frontend's
+// layout, lines and cards don't need to change.
 func (r *crewRun) snapshot() CrewAgent {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -341,13 +729,13 @@ func (r *crewRun) snapshot() CrewAgent {
 	}
 	lead.Task = r.goal
 
-	// 接受状态只挂在主控上：它是「整次运行」的属性，
-	// 不属于任何一个子节点。
+	// Accept state only hangs on lead: it is a property of "the whole run",
+	// not any single child node.
 	lead.Accepted = r.accepted
-	// 有合并分支、还没接受过、而且不是冲突中 —— 才是可接受的。
+	// Acceptable when there is a merged branch, not yet accepted, and not in conflict.
 	//
-	// 冲突时不该显示「接受」：合并还没完成，接受会合进一个
-	// 半成品。等冲突解决、重新合并之后才可接受。
+	// Don't show "Accept" during conflict: the merge isn't done, accepting would merge in a
+	// half-finished result. It becomes acceptable after conflicts are resolved and re-merged.
 	lead.Acceptable = !r.accepted && r.hasMergedBranch()
 
 	children := make([]CrewAgent, 0, len(r.nodes))
@@ -355,14 +743,25 @@ func (r *crewRun) snapshot() CrewAgent {
 		children = append(children, n.snapshot())
 	}
 	lead.Children = children
+	r.boardMu.Lock()
+	if len(r.board) > 0 {
+		board := make([]CrewBoardPost, len(r.board))
+		copy(board, r.board)
+		lead.Board = board
+	}
+	r.boardMu.Unlock()
 	return lead
 }
 
-// hasMergedBranch 判断这次运行有没有一个可接受的合并结果。
+// hasMergedBranch reports whether this run has an acceptable merge result.
 //
-// 看整合节点的状态而不是去问 git：git 查询在每次状态推送时
-// 都会发生（每秒多次），而节点状态已经在内存里。
+// Check the integrator node's state instead of asking git: git queries would happen on
+// every state push (multiple times per second), while node state is already in memory.
 func (r *crewRun) hasMergedBranch() bool {
+	// Caller (snapshot) already holds r.mu read lock.
+	if r.mergeStatus == "done" && r.mergeBranch != "" {
+		return true
+	}
 	for _, n := range r.nodes {
 		if n.role != "integrator" {
 			continue
@@ -379,74 +778,80 @@ func (r *crewRun) hasMergedBranch() bool {
 }
 
 /* ------------------------------------------------------------------ */
-/* 启动与停止                                                          */
+/* Start and stop                                                      */
 /* ------------------------------------------------------------------ */
 
-// StartRequest 是一次运行的请求。
+// StartRequest is a run request.
 type StartRequest struct {
-	// Goal 是这次要完成的事，一句话。
+	// Goal is what this run should accomplish, in one sentence.
 	Goal string
-	// Tasks 是拆好的子任务。每个子任务一个节点。
-	// 为空时退化成单节点：整件事交给一个 agent。
+	// Tasks are decomposed subtasks. One node per subtask.
+	// When empty, falls back to a single node: the whole thing goes to one agent.
 	Tasks []StartTask
-	// Model 是默认模型，空则用 agent 自己的默认值。
+	// Model is the default model; empty uses the agent's own default.
 	Model string
-	// MaxParallel 是同时执行的节点上限。0 表示用服务级默认值，
-	// 1 表示串行。并行的节点之间会自动做写集冲突检测。
+	// MaxParallel is the upper limit of simultaneous nodes. 0 means use the service-level
+	// default; 1 means serial. Parallel nodes automatically get write-set conflict detection.
 	MaxParallel int
 }
 
-// StartTask 是一个子任务。
+// StartTask is a subtask.
 type StartTask struct {
-	// Name 是这个节点的显示名，比如「实现员」。
+	// Name is the display name of this node, e.g. "Implementer".
 	Name string
-	// Role 决定用哪个档位的模型和图标：planner / implementer / reviewer。
+	// Role decides which model tier and icon to use: planner / implementer / reviewer.
 	Role string
-	// Prompt 是这个节点要执行的完整指令。
+	// Prompt is the full instruction this node should execute.
 	Prompt string
-	// Model 覆盖角色默认模型，留空则按 Role 取。
+	// Model overrides the role's default model; empty uses Role.
 	Model string
-	// Produces 是它应当产出的文件（相对工作区）。
-	// 执行器在节点结束后按这个列表把文件收进产物库。
+	// Non-empty Agent uses the ACP adapter with the specified agent (opencode / claudecode / codex).
+	// Empty uses the default OpenCode adapter.
+	Agent string
+	// Retries is the automatic retry count after failure (max 5).
+	Retries int
+	// Produces are the files it should produce (relative to the workspace).
+	// The executor collects these files into the artifact store when the node ends, per this list.
 	//
-	// 路径就是文件在工作区里的相对路径，收进产物库后保持同一路径。
-	// 所以源码写 "main.go" 就落在运行目录的 main.go，
-	// 文档写 "artifacts/plan.md" 就落在 artifacts/plan.md。
-	// 这个一致性很重要：下游的 Needs 用同样的路径就能找到它。
+	// Paths are the file's relative path in the workspace, and stay the same path in the
+	// artifact store. So source "main.go" lands at main.go in the run dir, and docs
+	// "artifacts/plan.md" lands at artifacts/plan.md. This consistency matters: downstream
+	// Needs uses the same path to find it.
 	//
-	// 代码文件和说明文档都可以写在这里。关键是让它产出「真正的
-	// 源文件」而不是把代码贴进 markdown —— 后者实测会发生。
+	// Both code files and documentation can be listed here. The key is making it produce
+	// "real source files" rather than pasting code into markdown — the latter has been observed in practice.
 	Produces []string
-	// Notes 是给人看的交付说明（相对工作区），可选。
+	// Notes are delivery notes for humans (relative to workspace), optional.
 	Notes []string
-	// Needs 是它需要读的产物（相对运行目录）。
-	// 只有列在这里的文件会被注入 prompt —— 这是 crew 省钱的机制。
+	// Needs are artifacts it needs to read (relative to the run dir).
+	// Only files listed here are injected into the prompt — this is the mechanism that makes crew cheap.
 	Needs []string
-	// Writes 是它会改写的路径（glob，相对工作区）。
+	// Writes are paths it will modify (glob, relative to workspace).
 	//
-	// 并行调度前用它检查写集冲突：两个 agent 同时改同一个文件，
-	// 结果取决于谁后写，而且 diff 里看不出发生了什么。
-	// 宁可多串行几个节点，也不要在合并阶段才发现冲突。
+	// Used before parallel scheduling to check write-set conflicts: two agents editing
+	// the same file at once makes the result depend on who writes last, and the diff
+	// doesn't show what happened. Better to serialize a few extra nodes than discover
+	// conflicts at merge time.
 	Writes []string
-	// DependsOn 是它依赖的节点名。为空表示可以立刻开始。
+	// DependsOn are node names it depends on. Empty means it can start immediately.
 	DependsOn []string
-	// Verify 是它的验证契约：节点跑完后实际执行这些命令，
-	// 任一失败则节点判为 failed，错误信息会交给下游。
+	// Verify is its verification contract: after the node finishes these commands are actually
+	// run; any failure marks the node failed, and the error goes to downstream.
 	//
-	// 留空则按项目类型推断（见 guessVerify）。想跳过推断
-	// 可以用 Verify{Commands: []string{"true"}} 或 NoVerify。
+	// Empty infers by project type (see guessVerify). To skip inference,
+	// use Verify{Commands: []string{"true"}} or NoVerify.
 	Verify Verify
-	// NoVerify 为 true 时不跑任何验证，包括推断出来的。
+	// NoVerify true means run no verification at all, including inferred.
 	//
-	// 用于「这个节点产出代码但不该被编译」的场景：
-	// 比如故意写一个编译不过的例子，或者产出的是模板。
+	// Used for "this node produces code that shouldn't be compiled":
+	// e.g. deliberately writing an uncompilable example, or producing templates.
 	NoVerify bool
 }
 
-// Start 发起一次运行，立即返回 run id。
+// Start launches a run and returns the run id immediately.
 //
-// 真正的执行在后台 goroutine 里。前端通过 crew:update 事件
-// 持续收到状态更新，不需要轮询 Snapshot。
+// Actual execution happens in a background goroutine. The frontend receives
+// continuous state updates via crew:update events without polling Snapshot.
 func (c *CrewService) Start(req StartRequest) (string, error) {
 	if strings.TrimSpace(req.Goal) == "" {
 		return "", fmt.Errorf("crew: goal 不能为空")
@@ -458,27 +863,77 @@ func (c *CrewService) Start(req StartRequest) (string, error) {
 			Prompt: req.Goal,
 		}}
 	}
+	return c.launchSequentialRun(req, nil, "")
+}
 
-	// 先把每个任务的模型解析好，再加锁。
-	// modelForRole 自己要读 c.models，在 c.mu 里调它会造成自锁。
+// launchSequentialRun starts a sequential task-graph run; when existing is non-nil, reuses the ticket/run id to start a new Assignment.
+func (c *CrewService) launchSequentialRun(req StartRequest, existing *crewTicket, recoveryNote string) (string, error) {
+	return c.launchSequentialRunMeta(req, existing, recoveryNote, crewRunMeta{})
+}
+
+func (c *CrewService) launchSequentialRunMeta(req StartRequest, existing *crewTicket, recoveryNote string, meta crewRunMeta) (string, error) {
+	if strings.TrimSpace(req.Goal) == "" {
+		return "", fmt.Errorf("crew: goal 不能为空")
+	}
+	if len(req.Tasks) == 0 {
+		req.Tasks = []StartTask{{
+			Name:   "执行者",
+			Role:   "implementer",
+			Prompt: req.Goal,
+		}}
+	}
+
+	// Resolve each task's model first, then lock.
+	// modelForRole itself reads c.models; calling it inside c.mu would deadlock.
 	models := make([]string, len(req.Tasks))
 	for i, t := range req.Tasks {
 		role := t.Role
 		if role == "" {
 			role = "implementer"
 		}
-		models[i] = firstNonEmpty(t.Model, req.Model, c.modelForRole(role))
+		if strings.TrimSpace(t.Agent) != "" {
+			// When an agent is specified, don't apply the default OpenCode role model, to avoid cross-agent model ids not being portable.
+			models[i] = firstNonEmpty(t.Model, req.Model)
+		} else {
+			models[i] = firstNonEmpty(t.Model, req.Model, c.modelForRole(role))
+		}
+	}
+	root := c.crewRoot()
+	if existing != nil {
+		if oldRoot := strings.TrimSpace(existing.Root); oldRoot != "" {
+			root = oldRoot
+		}
+		if c.liveRunActive(existing.ID) {
+			return "", fmt.Errorf("这次运行仍在进行")
+		}
+		if meta.ThreadID == "" {
+			meta.ThreadID = existing.ThreadID
+		}
+		if meta.SourceID == "" {
+			meta.SourceID = existing.SourceID
+		}
+		if meta.SubscriptionID == "" {
+			meta.SubscriptionID = existing.SubscriptionID
+		}
+	} else if strings.TrimSpace(meta.Root) != "" {
+		root = strings.TrimSpace(meta.Root)
 	}
 
 	c.mu.Lock()
-	runID := fmt.Sprintf("run-%d", c.now().Unix())
-	// 同一秒内连续启动两次会撞 id，补一个后缀。
-	for c.runs[runID] != nil {
-		runID = fmt.Sprintf("run-%d-%d", c.now().Unix(), len(c.runs))
+	runID := ""
+	if existing != nil {
+		runID = strings.TrimSpace(existing.ID)
+	}
+	if runID == "" {
+		runID = fmt.Sprintf("run-%d", c.now().Unix())
+		// Two starts in the same second would collide on id; add a suffix.
+		for c.runs[runID] != nil || (c.store != nil && c.store.TicketExists(runID)) {
+			runID = fmt.Sprintf("run-%d-%d", c.now().Unix(), len(c.runs))
+		}
 	}
 
-	// 产物目录：.anser/runs/<id>/artifacts
-	runDir := filepath.Join(c.repoRoot, ".anser", "runs", runID)
+	// Artifact dir: .anser/runs/<id>/artifacts
+	runDir := filepath.Join(root, ".anser", "runs", runID)
 	store, err := NewArtifactStore(runDir)
 	if err != nil {
 		c.mu.Unlock()
@@ -486,20 +941,26 @@ func (c *CrewService) Start(req StartRequest) (string, error) {
 	}
 
 	run := &crewRun{
-		id:      runID,
-		project: runID,
-		goal:    req.Goal,
-		root:    c.repoRoot,
-		started: c.now().UnixMilli(),
-		store:   store,
-		// 并行度：请求指定 > 服务默认。0 或负数按 1 处理。
+		id:             runID,
+		project:        runID,
+		goal:           req.Goal,
+		root:           root,
+		started:        c.now().UnixMilli(),
+		store:          store,
+		recoveryNote:   strings.TrimSpace(recoveryNote),
+		threadID:       strings.TrimSpace(meta.ThreadID),
+		sourceID:       strings.TrimSpace(meta.SourceID),
+		subscriptionID: strings.TrimSpace(meta.SubscriptionID),
+		threadContext:  strings.TrimSpace(meta.ThreadContext),
+		boardDisabled:  c.boardDisabled,
+		// Parallelism: request-specified > service default. 0 or negative is treated as 1.
 		maxParallel: firstPositive(req.MaxParallel, c.maxParallel),
 		lead: &crewNode{
-			id:     runID + "-lead",
-			name:   "主控",
-			role:   "planner",
-			task:   req.Goal,
-			state:  RunState{Status: "active", Activity: "编排中", Started: c.now().UnixMilli()},
+			id:    runID + "-lead",
+			name:  "主控",
+			role:  "planner",
+			task:  req.Goal,
+			state: RunState{Status: "active", Activity: "编排中", Started: c.now().UnixMilli()},
 		},
 	}
 
@@ -512,39 +973,59 @@ func (c *CrewService) Start(req StartRequest) (string, error) {
 		if name == "" {
 			name = fmt.Sprintf("代理 %d", i+1)
 		}
-		// 模型优先级：任务指定 > 请求默认 > 角色配置 > agent 默认。
+		// Model priority: task-specified > request default > role config > agent default.
 		run.nodes = append(run.nodes, &crewNode{
 			id:    fmt.Sprintf("%s-%d", runID, i+1),
 			name:  name,
 			role:  role,
+			agent: strings.TrimSpace(t.Agent),
 			task:  t.Prompt,
 			model: models[i],
 			state: RunState{Status: "idle", Activity: "排队中"},
 		})
 	}
 
+	c.loadCrewBoard(run)
+	_ = c.beginRunTicketWithExisting(run, "sequential", req, existing)
+
 	c.runs[runID] = run
 	c.active = runID
 	c.mu.Unlock()
 
-	// 通知前端有一棵新树，然后开始跑。
+	// Notify the frontend of a new tree, then start running.
 	c.emitUpdate(runID)
+	if existing != nil {
+		c.appendRunEvent(run, CrewEvent{
+			Kind:     "run_resumed",
+			Node:     run.lead.id,
+			NodeName: run.lead.name,
+			Reason:   run.recoveryNote,
+		})
+	} else {
+		c.appendRunEvent(run, CrewEvent{
+			Kind:     "run_started",
+			Node:     run.lead.id,
+			NodeName: run.lead.name,
+			Reason:   req.Goal,
+		})
+	}
 	go c.execute(run, req)
 
 	return runID, nil
 }
 
-// execute 按任务图调度所有节点。
+// execute schedules all nodes by the task graph.
 //
-// 顺序由拓扑决定，而不是由声明顺序碰巧决定 —— 这两者在链式任务上
-// 看起来一样，在菱形结构上完全不同。
+// Order is determined by topology, not by accidental declaration order — the two look the
+// same on chain tasks and completely different on diamonds.
 //
-// 每一轮做三件事：传播跳过、挑一批可并行的就绪节点、并发跑完再进入下一轮。
-// 并行度由 maxParallel 控制，批内节点保证写集不相交（见 pickBatch）。
+// Each round does three things: propagate skips, pick a batch of parallelizable ready nodes,
+// run them concurrently and move to the next round. Parallelism is controlled by maxParallel;
+// nodes in a batch are guaranteed disjoint write sets (see pickBatch).
 //
-// 为什么是「按批」而不是「谁先完成谁先补位」：后者能让 CPU 更满，
-// 但会让同一份输入产生不同的执行顺序 —— 排查失败时无法复现。
-// 按批牺牲一点吞吐，换来可重复的调度。
+// Why "by batch" rather than "whoever finishes first refills": the latter keeps the CPU busier
+// but makes the same input produce different execution orders — failures aren't reproducible.
+// Batching sacrifices a bit of throughput for repeatable scheduling.
 func (c *CrewService) execute(run *crewRun, req StartRequest) {
 	defer func() {
 		run.mu.RLock()
@@ -558,41 +1039,44 @@ func (c *CrewService) execute(run *crewRun, req StartRequest) {
 		if lead != nil {
 			lead.mu.Lock()
 			lead.state.Ended = c.now().UnixMilli()
-			// 主控的结论看「有没有真失败」，而不是「有没有没跑完的」。
-			// 上游失败导致下游跳过，那是正常的了结，不是错误。
-			anyFailed := false
-			anyReview := false
-			anyDone := false
-			for _, s := range status {
-				switch s {
-				case "failed":
-					anyFailed = true
-				case "needs_review":
-					anyReview = true
-				case "done":
-					anyDone = true
+			// Keep stopped if Stop already marked the whole run stopped; don't let node status overwrite it.
+			if lead.state.Status != "stopped" {
+				// Lead's conclusion looks at "was there any real failure", not "was anything unfinished".
+				// Upstream failure causing downstream skip is a normal outcome, not an error.
+				anyFailed := false
+				anyReview := false
+				anyDone := false
+				for _, s := range status {
+					switch s {
+					case "failed":
+						anyFailed = true
+					case "needs_review":
+						anyReview = true
+					case "done":
+						anyDone = true
+					}
 				}
-			}
-			switch {
-			case anyFailed:
-				lead.state.Status = "failed"
-				lead.state.Activity = "有节点失败"
-			case anyReview:
-				// 比 failed 更接近完成：改动都在，只差一个决定。
-				// 用 waiting 而不是 needs_review，是因为主控卡片
-				// 讲的是「整轮运行的状态」，而 waiting 在前端
-				// 已经有「需要你处理」的视觉语言。
-				lead.state.Status = "waiting"
-				lead.state.Activity = "合并冲突，需要处理"
-			case anyDone:
-				lead.state.Status = "done"
-				lead.state.Activity = "已完成"
-			default:
-				lead.state.Status = "idle"
-				lead.state.Activity = "没有可执行的节点"
+				switch {
+				case anyFailed:
+					lead.state.Status = "failed"
+					lead.state.Activity = "有节点失败"
+				case anyReview:
+					// Closer to done than failed: changes are there, just missing a decision.
+					// Use waiting instead of needs_review because the lead card talks about
+					// "the whole run's status", and waiting already has the "needs you" visual language in the frontend.
+					lead.state.Status = "waiting"
+					lead.state.Activity = "合并冲突，需要处理"
+				case anyDone:
+					lead.state.Status = "done"
+					lead.state.Activity = "已完成"
+				default:
+					lead.state.Status = "idle"
+					lead.state.Activity = "没有可执行的节点"
+				}
 			}
 			lead.mu.Unlock()
 		}
+		c.logRunEnded(run)
 		c.emitUpdate(run.id)
 	}()
 
@@ -602,8 +1086,8 @@ func (c *CrewService) execute(run *crewRun, req StartRequest) {
 	}
 	graph, err := NewTaskGraph(req.Tasks, ids)
 	if err != nil {
-		// 图本身不合法（环、悬空依赖）：整次运行直接失败，
-		// 而不是跑到一半卡住。
+		// The graph itself is invalid (cycle, dangling dependency): fail the whole run immediately,
+		// instead of getting stuck halfway.
 		for _, n := range run.nodes {
 			n.mu.Lock()
 			n.state.Status = "failed"
@@ -615,7 +1099,7 @@ func (c *CrewService) execute(run *crewRun, req StartRequest) {
 	}
 	run.graph = graph
 
-	// 状态表：调度的唯一真相。每次节点变化后同步到 crewNode。
+	// Status table: the single source of truth for scheduling. Synced to crewNode after every node change.
 	status := make(map[string]string, len(ids))
 	for _, id := range ids {
 		status[id] = "pending"
@@ -625,7 +1109,7 @@ func (c *CrewService) execute(run *crewRun, req StartRequest) {
 		nodeByID[n.id] = n
 	}
 
-	// 把 pending 落到节点状态上，前端才能看到「排队中」而不是空。
+	// Write pending to node state so the frontend sees "queued" instead of empty.
 	for _, n := range run.nodes {
 		n.mu.Lock()
 		n.state.Status = "pending"
@@ -635,9 +1119,9 @@ func (c *CrewService) execute(run *crewRun, req StartRequest) {
 	c.emitUpdate(run.id)
 
 	for graph.Remaining(status) > 0 {
-		// 先把「上游没了结」的节点标成跳过。
-		// 顺序很重要：先传播跳过，再算就绪，否则会漏掉
-		// 「A 失败 → B 跳过 → C 因 B 跳过而跳过」这种链式传播。
+		// First mark nodes whose upstream hasn't settled as skipped.
+		// Order matters: propagate skips first, then compute ready, otherwise chained propagation
+		// "A failed → B skipped → C skipped because of B" would be missed.
 		for _, id := range graph.Blocked(status) {
 			status[id] = "skipped"
 			n := nodeByID[id]
@@ -650,9 +1134,9 @@ func (c *CrewService) execute(run *crewRun, req StartRequest) {
 
 		ready := graph.SortByDeclaration(graph.Ready(status))
 		if len(ready) == 0 {
-			// 既没有就绪的、也没有可跳过的，说明剩下的节点
-			// 依赖着某些永远不会了结的东西。这在环检测之后不该发生，
-			// 但留着兜底比死循环好。
+			// Neither ready nor skippable: remaining nodes depend on something that will
+			// never settle. This shouldn't happen after cycle detection,
+			// but keeping a fallback is better than an infinite loop.
 			for _, id := range ids {
 				if status[id] != "pending" {
 					continue
@@ -668,15 +1152,15 @@ func (c *CrewService) execute(run *crewRun, req StartRequest) {
 			break
 		}
 
-		// 从就绪节点里挑一批可以同时跑的。
+		// Pick a batch from ready nodes that can run together.
 		//
-		// 挑法不是「取前 N 个」而是「贪心地加，直到达到上限或出现写集冲突」。
-		// 顺序很重要：先到先得保证同一份输入产生同一批节点，
-		// 而冲突检测保证并行的节点不会互相踩。
+		// The pick isn't "take first N" but "greedily add until the limit or a write-set
+		// conflict appears". Order matters: first-come guarantees the same input produces
+		// the same batch, while conflict detection ensures parallel nodes don't step on each other.
 		batch := c.pickBatch(run, req, ready, nodeByID)
 		if len(batch) == 0 {
-			// 理论上不会发生（ready 非空时至少能挑出一个），
-			// 但留个兜底避免死循环。
+			// Theoretically impossible (ready non-empty means at least one can be picked),
+			// but keep a fallback to avoid an infinite loop.
 			break
 		}
 
@@ -685,11 +1169,11 @@ func (c *CrewService) execute(run *crewRun, req StartRequest) {
 		}
 		c.emitUpdate(run.id)
 
-		// 并发跑这一批，用 channel 收结果。
+		// Run this batch concurrently and collect results via channel.
 		//
-		// 不用 WaitGroup + 共享 map：那样要在多个 goroutine 里
-		// 加锁写 status，而 status 是调度的唯一真相。
-		// 收齐再统一写，读写都只发生在调度 goroutine 里。
+		// Not using WaitGroup + shared map: that would require locking status writes
+		// from multiple goroutines, and status is scheduling's single source of truth.
+		// Collect all then write once, so reads/writes only happen in the scheduling goroutine.
 		type result struct {
 			id    string
 			final string
@@ -698,30 +1182,44 @@ func (c *CrewService) execute(run *crewRun, req StartRequest) {
 		for _, id := range batch {
 			n := nodeByID[id]
 			go func(id string, n *crewNode) {
-				done <- result{id: id, final: c.runNode(run, req, n)}
+				done <- result{id: id, final: c.runNodeWithRetries(run, req, n)}
 			}(id, n)
 		}
 		for range batch {
 			r := <-done
 			status[r.id] = r.final
+			if node := nodeByID[r.id]; node != nil {
+				snap := node.snapshot()
+				text := strings.TrimSpace(snap.Activity)
+				if strings.TrimSpace(snap.Error) != "" {
+					text = strings.TrimSpace(text + "：" + snap.Error)
+				}
+				if text != "" {
+					kind := "finding"
+					if r.final != "done" {
+						kind = "blocker"
+					}
+					c.postCrewBoardAuto(run, node, kind, text)
+				}
+			}
 			c.emitUpdate(run.id)
 		}
 	}
 }
 
-// pickBatch 从就绪节点里挑出一批可以同时执行的。
+// pickBatch picks a batch of ready nodes that can execute simultaneously.
 //
-// 三个约束，按优先级：
-//  1. 数量不超过 MaxParallel
-//  2. 批内任意两个节点的写集不能相交（否则两个 agent 改同一个文件）
-//  3. 保持声明顺序（同一份输入产生同一批，日志可对比）
+// Three constraints, by priority:
+//  1. Count does not exceed MaxParallel
+//  2. Write sets of any two nodes in the batch must not intersect (otherwise two agents edit the same file)
+//  3. Preserve declaration order (same input produces same batch, logs are comparable)
 //
-// 冲突时不是跳过这个节点，而是把它留给下一批 —— 它仍然是就绪的，
-// 只是这一轮不跑。这样串行化只影响顺序，不影响正确性。
+// On conflict, don't skip the node — leave it for the next batch; it's still ready,
+// just doesn't run this round. That way serialization only affects order, not correctness.
 //
-// 关于「没声明 Writes」：那种节点被视为「可能改任何东西」，
-// 因此与任何已选节点都冲突。这是安全默认 —— 想并行就必须
-// 显式声明写集，而不是靠不声明来「意外获得」并行。
+// About "undeclared Writes": such nodes are treated as "could modify anything",
+// hence conflict with any chosen node. This is the safe default — to parallelize you must
+// explicitly declare the write set, not "accidentally get" parallelism by not declaring.
 func (c *CrewService) pickBatch(run *crewRun, req StartRequest, ready []string, nodeByID map[string]*crewNode) []string {
 	limit := run.maxParallel
 	if limit <= 0 {
@@ -743,12 +1241,12 @@ func (c *CrewService) pickBatch(run *crewRun, req StartRequest, ready []string, 
 		if len(batch) >= limit {
 			break
 		}
-		// 没声明写集的节点不与任何人并行。
-		// 它可能改任何文件，而「可能改任何文件」和「确定改某个文件」
-		// 放在一起跑就是隐患。
+		// Nodes without declared write sets never run in parallel with anyone.
+		// They might modify any file, and "might modify any file" together with
+		// "definitely modifies some file" is risky.
 		if len(writesOf[id]) == 0 {
 			if len(batch) == 0 {
-				// 它是这一批的第一个：可以跑，但后面不能再加人。
+				// It's the first of this batch: can run, but nobody can be added after.
 				batch = append(batch, id)
 				break
 			}
@@ -756,7 +1254,7 @@ func (c *CrewService) pickBatch(run *crewRun, req StartRequest, ready []string, 
 		}
 		clash := false
 		for _, chosen := range batch {
-			// 已选的没声明写集：同样冲突。
+			// A chosen node without declared write set: also conflicts.
 			if len(writesOf[chosen]) == 0 {
 				clash = true
 				break
@@ -774,10 +1272,10 @@ func (c *CrewService) pickBatch(run *crewRun, req StartRequest, ready []string, 
 	return batch
 }
 
-// taskFor 找到某个节点对应的请求任务。
+// taskFor finds the request task corresponding to a node.
 //
-// 节点和任务是按下标一一对应的（Start 里同时建的），
-// 但 run.nodes 的顺序在并发下不该被依赖，所以按 id 反查。
+// Nodes and tasks correspond one-to-one by index (created together in Start),
+// but run.nodes order shouldn't be relied on under concurrency, so look up by id.
 func taskFor(req StartRequest, run *crewRun, nodeID string) StartTask {
 	ids := run.nodeIDs()
 	for i, id := range ids {
@@ -788,15 +1286,15 @@ func taskFor(req StartRequest, run *crewRun, nodeID string) StartTask {
 	return StartTask{}
 }
 
-// verifyNode 跑一个节点的验证闸门。
+// verifyNode runs a node's verification gate.
 //
-// 三条路径，优先级从高到低：
-//  1. NoVerify：显式关闭，什么都不跑
-//  2. 显式声明了 Commands：按声明的跑
-//  3. 没声明：按项目类型推断（只对代码产出生效）
+// Three paths, priority high to low:
+//  1. NoVerify: explicitly disabled, run nothing
+//  2. Explicitly declared Commands: run as declared
+//  3. Not declared: infer by project type (only applies to code outputs)
 //
-// 推断出来的命令如果项目里没有对应工具（比如推断出 npx tsc
-// 但没装 node_modules），会失败 —— 那是真实问题，不该掩盖。
+// If an inferred command has no corresponding tool in the project (e.g. inferred
+// npx tsc but node_modules isn't installed), it fails — that's a real problem and shouldn't be masked.
 func (c *CrewService) verifyNode(run *crewRun, task StartTask, n *crewNode, dir string, ns NodeSpec) VerifyResult {
 	if task.NoVerify {
 		return VerifyResult{Passed: true, Skipped: true}
@@ -810,10 +1308,10 @@ func (c *CrewService) verifyNode(run *crewRun, task StartTask, n *crewNode, dir 
 		return VerifyResult{Passed: true, Skipped: true}
 	}
 
-	// 验证期间把状态推给前端：跑测试可能要几十秒，
-	// 卡片上停在「验证未通过」而实际上还在跑会让人误判。
+	// Push status to frontend during verification: tests can take tens of seconds,
+	// and the card staying on "verification failed" while actually still running misleads.
 	n.mu.Lock()
-	n.state.Activity = "验证中: " + v.Commands[0]
+	n.state.Activity = "验证中"
 	n.mu.Unlock()
 	c.emitUpdate(run.id)
 
@@ -833,13 +1331,46 @@ func (c *CrewService) verifyNode(run *crewRun, task StartTask, n *crewNode, dir 
 	return res
 }
 
-// runNode 跑完一个节点，返回它的终态（done / failed / skipped / needs_review）。
+// runNode runs one node and returns its terminal state (done / failed / skipped / needs_review).
 //
-// 抽成独立方法是为了让调度循环读起来是调度，而不是被二十行
-// 工作区创建、prompt 组装、产物收集淹没。调度逻辑本身只有十几行，
-// 那些细节属于「怎么跑一个节点」，不是「什么时候跑哪个节点」。
+// Extracted into its own method so the scheduling loop reads like scheduling rather than
+// being drowned in twenty lines of workspace creation, prompt assembly, artifact collection.
+// The scheduling logic itself is only a dozen lines; those details belong to "how to run a node",
+// not "when to run which node".
+// runNodeWithRetries automatically retries a failed node per the task's declared Retries;
+// each retry restarts in a brand-new worktree, up to 5 retries.
+func (c *CrewService) runNodeWithRetries(run *crewRun, req StartRequest, n *crewNode) string {
+	task := taskFor(req, run, n.id)
+	attempts := 1 + task.Retries
+	if attempts < 1 {
+		attempts = 1
+	}
+	if attempts > 6 {
+		attempts = 6
+	}
+	var final string
+	for attempt := 1; attempt <= attempts; attempt++ {
+		final = c.runNode(run, req, n)
+		if final != "failed" || attempt >= attempts {
+			return final
+		}
+		if _, stopped := nodeStoppedOrPaused(n); stopped {
+			return final
+		}
+		n.mu.Lock()
+		errText := strings.TrimSpace(n.state.Error)
+		n.mu.Unlock()
+		if errText == "" {
+			errText = "未知错误"
+		}
+		c.postCrewBoardAuto(run, n, "failed_hypothesis",
+			fmt.Sprintf("第 %d/%d 次尝试失败，准备重试：%s", attempt, attempts, errText))
+	}
+	return final
+}
+
 func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) string {
-	// 找到这个节点对应的请求任务，拿它的产物契约。
+	// Find this node's corresponding request task to get its artifact contract.
 	var task StartTask
 	for i, id := range run.nodeIDs() {
 		if id == n.id {
@@ -848,11 +1379,11 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 		}
 	}
 
-	// 整合节点不走 agent。
+	// Integrator nodes don't use an agent.
 	//
-	// 合并是机械操作：哪个分支、什么顺序、冲突在哪些文件，
-	// 全都可以由 git 回答。让模型来做这件事，既要花钱又更不可靠 ——
-	// 它可能「觉得」冲突不重要就自己挑了。冲突交给人。
+	// Merging is mechanical: which branches, what order, conflicts in which files —
+	// git can answer all of it. Making a model do this costs money and is less reliable —
+	// it might "think" a conflict isn't important and pick on its own. Conflicts go to humans.
 	if n.role == "integrator" {
 		return c.runIntegrator(run, n, task)
 	}
@@ -867,11 +1398,11 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 		return "failed"
 	}
 
-	// 组装 prompt：任务 + 声明需要的产物 + 交付要求。
+	// Assemble prompt: task + declared needed artifacts + delivery requirements.
 	//
-	// 这一步是 crew 的核心。下游节点看到的东西完全由 Needs 决定，
-	// 而不是由「上游说过什么」决定。BuildPrompt 在产物缺失时返回错误，
-	// 因为让下游凭猜测干活比直接失败更糟。
+	// This step is the core of crew. What downstream nodes see is entirely determined by
+	// Needs, not by "what upstream said". BuildPrompt returns an error when artifacts are
+	// missing, because making downstream guess is worse than failing outright.
 	ns := NodeSpec{
 		ID:        n.id,
 		Name:      n.name,
@@ -885,9 +1416,9 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 		DependsOn: task.DependsOn,
 	}
 
-	// 验收命令：显式声明的优先，没声明就按项目类型推断。
-	// 必须在 BuildPrompt 之前定下来 —— prompt 里要告诉 agent
-	// 交付后会跑什么，它才会在写的时候就朝可编译的方向走。
+	// Verification commands: explicit declarations first; otherwise infer by project type.
+	// Must be settled before BuildPrompt — the prompt tells the agent what will run after
+	// delivery, so it heads toward compilable code while writing.
 	verify := task.Verify
 	if len(verify.Commands) == 0 && !task.NoVerify {
 		verify = guessVerify(ws.Dir, task.Produces)
@@ -905,9 +1436,22 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 		n.mu.Unlock()
 		return "failed"
 	}
+	if note := crewRecoveryNoteFor(run); note != "" {
+		prompt += "\n\n## 恢复提示\n\n" + note + "\n"
+	}
+	if ctx := crewThreadContextFor(run); ctx != "" {
+		prompt += "\n\n## 线程上下文（之前的工作与讨论，供参考）\n\n" + ctx + "\n"
+	}
+	if board, incremental := consumeCrewBoardDigest(run, n, 12); board != "" {
+		title := "## 团队黑板（其他节点的进展与发现，供参考）"
+		if incremental {
+			title = "## 团队黑板新消息（其他节点的最新进展与发现）"
+		}
+		prompt += "\n\n" + title + "\n\n" + board + "\n"
+	}
 
-	// 需要读的产物也要放进工作区，否则 agent 看不到它们。
-	// prompt 里已经贴了内容，但有些 agent 会去读文件而不是看 prompt。
+	// Artifacts to read must also be placed in the workspace, otherwise the agent can't see them.
+	// The prompt already pasted the content, but some agents read files instead of the prompt.
 	if err := run.store.PlaceInto(ws.Dir, ns.Needs); err != nil {
 		n.mu.Lock()
 		n.state.Status = "failed"
@@ -922,11 +1466,16 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 	n.cancel = cancel
 	n.mu.Unlock()
 
+	adapter := Adapter(c.adapter)
+	agent := strings.TrimSpace(n.agent)
+	if agent != "" {
+		adapter = c.crewAdapter()
+	}
 	runner := &NodeRunner{
-		Adapter: c.adapter,
+		Adapter: adapter,
 		OnUpdate: func(st RunState) {
 			n.mu.Lock()
-			// cancel 由节点自己持有，不要被 runner 覆盖掉。
+			// cancel is owned by the node itself; don't let runner overwrite it.
 			cancelFn := n.cancel
 			n.state = st
 			n.cancel = cancelFn
@@ -940,6 +1489,7 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 		Workdir: ws.Dir,
 		Model:   n.model,
 		Title:   n.name,
+		Agent:   agent,
 	}
 
 	runErr := runner.Run(ctx, spec)
@@ -947,10 +1497,11 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 
 	final := "done"
 
-	// 收产物：只有节点成功时才收，失败的节点交出来的东西不该被下游信任。
+	// Collect artifacts: only when the node succeeds; failed nodes' outputs must not be trusted by downstream.
 	//
-	// Notes 也一起收 —— 它们不进下游的 prompt，但要留在运行记录里，
-	// 否则「这个节点干了什么、怎么验证的」就只剩产物文件，读不出过程。
+	// Notes are collected too — they don't go into downstream prompts, but stay in the run record,
+	// otherwise "what this node did, how it was verified" would have only artifact files and the process
+	// would be unreadable.
 	if runErr == nil {
 		all := append(append([]string(nil), ns.Produces...), ns.Notes...)
 		if len(all) > 0 {
@@ -961,11 +1512,11 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 				n.state.Error = "产物收集失败: " + err.Error()
 				n.mu.Unlock()
 			} else if len(ns.Produces) > 0 && !run.store.HasAll(ns.Produces) {
-				// 声明的产物没产出，算失败。
-				// 否则下游会拿到空输入，然后「成功地」做错事。
+				// Declared artifact not produced: count as failure.
+				// Otherwise downstream gets empty input and "successfully" does the wrong thing.
 				//
-				// 把工作区里实际有哪些文件写进错误信息：排查时最想知道
-				// 的就是「它到底写了什么」，而不是「少了哪个」。
+				// Write which files actually exist in the workspace into the error: during debugging
+				// what you most want to know is "what did it write", not "which one is missing".
 				final = "failed"
 				got := listFiles(ws.Dir)
 				n.mu.Lock()
@@ -977,16 +1528,17 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 			}
 		}
 
-		// 产物齐了才验证。
+		// Verify only after artifacts are all present.
 		//
-		// 顺序很重要：产物缺失时跑验证没有意义（缺的那个文件
-		// 大概率是编译错误的根源，而报出来的会是「找不到符号」，
-		// 完全指向错误的方向）。先确认它交了东西，再看交的东西对不对。
+		// Order matters: running verification when an artifact is missing is meaningless
+		// (the missing file is likely the root cause of the compile error, while the reported
+		// error would be "undefined symbol", pointing in the wrong direction). First confirm
+		// it delivered, then see if what it delivered is right.
 		if final == "done" {
 			if vr := c.verifyNode(run, task, n, ws.Dir, ns); !vr.Passed && !vr.Skipped {
 				if task.Verify.SkipOnFailure {
-					// 声明了「失败不算失败」：只记录，不改状态。
-					// 用于端到端测试依赖网络这类不可靠验证。
+					// Declared "failure doesn't count as failure": only record, don't change status.
+					// Used for unreliable verification like e2e tests depending on network.
 					n.mu.Lock()
 					if n.state.Error == "" {
 						n.state.Error = "验证警告: " + vr.Error().Error()
@@ -1006,15 +1558,15 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 			}
 		}
 
-		// 提交：把工作区里的改动落到它自己的分支上。
+		// Commit: land the workspace changes onto its own branch.
 		//
-		// 这一步不能省。`git worktree add -B` 只创建分支，agent
-		// 的写入是未提交改动。没有提交，后续合并会「成功」但什么
-		// 也没合进来 —— 空合并是合法的，所以不会报错。那种静默
-		// 失败最难查。
+		// This step can't be skipped. `git worktree add -B` only creates a branch; the agent's
+		// writes are uncommitted changes. Without a commit, later merges "succeed" but merge
+		// nothing — an empty merge is legitimate, so no error is reported. That kind of silent
+		// failure is hardest to debug.
 		//
-		// 只在 done 之后提交：验证没过的改动不该进入分支历史，
-		// 否则合并时会把坏代码一起带进主线。
+		// Only commit after done: changes that failed verification shouldn't enter branch history,
+		// otherwise merges would bring bad code into mainline.
 		if final == "done" {
 			cr, err := CommitWorkspace(ws, n.name)
 			switch {
@@ -1026,16 +1578,16 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 				n.state.Activity = "提交失败"
 				n.mu.Unlock()
 			case cr.Committed:
-				// 记下分支和提交号，合并时按分支名找。
+				// Record branch and commit hash; merges find them by branch name.
 				//
-				// 不覆盖 Activity：卡片上那一行讲的是「它在做什么」，
-				// 而提交号属于运行记录，不属于卡片。
+				// Don't overwrite Activity: the line on the card says "what it's doing",
+				// while the commit hash belongs to the run record, not the card.
 				n.mu.Lock()
 				n.branch = ws.Branch
 				n.commit = cr.SHA
 				n.mu.Unlock()
 			default:
-				// 没有改动。只读节点（审查员）本来就这样。
+				// No changes. Read-only nodes (reviewers) are naturally like this.
 				n.mu.Lock()
 				n.branch = ""
 				n.commit = ""
@@ -1044,8 +1596,8 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 		}
 	} else {
 		final = "failed"
-		// 运行本身失败了：把工作区内容也记下来。
-		// 失败时最常问的是「它有没有留下半成品」。
+		// The run itself failed: also record the workspace contents.
+		// When failing, the most common question is "did it leave half-finished work".
 		n.mu.Lock()
 		if n.state.Error == "" {
 			n.state.Error = runErr.Error()
@@ -1060,19 +1612,19 @@ func (c *CrewService) runNode(run *crewRun, req StartRequest, n *crewNode) strin
 	return final
 }
 
-// runIntegrator 执行整合节点：把上游节点提交的分支合并起来。
+// runIntegrator executes the integrator node: merges branches committed by upstream nodes.
 //
-// 它是图里的一个普通节点，所以调度器不用为它写特例 —— 但它不启动
-// agent 进程，因为合并是可判定操作。
+// It's an ordinary node in the graph, so the scheduler doesn't need special cases for it —
+// but it doesn't start an agent process, because merging is a decidable operation.
 //
-// 三种结局：
-//   - done：全部分支合进来
-//   - needs_review：遇到冲突，停下等人处理
-//   - failed：不是冲突的错误（分支不存在、git 本身坏了）
+// Three outcomes:
+//   - done: all branches merged in
+//   - needs_review: hit conflict, stop and wait for human handling
+//   - failed: non-conflict error (branch missing, git itself broken)
 //
-// needs_review 单独存在是核心设计：冲突不是失败。代码可能是对的，
-// 只是两条改动碰到了同一处。标成 failed 会让人以为节点坏了，
-// 而实际要做的只是选一边。
+// needs_review existing separately is the core design: conflict is not failure. The code may
+// be right, just two changes touched the same place. Marking failed would make people think
+// the node is broken, while what's actually needed is choosing a side.
 func (c *CrewService) runIntegrator(run *crewRun, n *crewNode, task StartTask) string {
 	n.mu.Lock()
 	n.state.Status = "active"
@@ -1081,22 +1633,22 @@ func (c *CrewService) runIntegrator(run *crewRun, n *crewNode, task StartTask) s
 	n.mu.Unlock()
 	c.emitUpdate(run.id)
 
-	// 收集上游节点提交的分支。
+	// Collect branches committed by upstream nodes.
 	//
-	// 用 DependsOn 而不是「所有 done 节点」：整合节点应当只合并
-	// 它声明的那些上游。合并范围由声明决定，不由「碰巧跑完了什么」
-	// 决定 —— 后者会让一次运行的结果取决于调度顺序。
+	// Use DependsOn rather than "all done nodes": the integrator should only merge the upstream
+	// it declared. Merge scope is determined by declaration, not by "what happened to finish" —
+	// the latter would make a run's result depend on scheduling order.
 	branches := c.branchesOf(run, task.DependsOn)
 	if len(branches) == 0 {
 		n.mu.Lock()
 		n.state.Ended = c.now().UnixMilli()
 		final := "done"
 		if len(task.DependsOn) > 0 {
-			// 声明了上游却一个分支都没拿到：这是异常，不是「没事可做」。
+			// Declared upstream but got no branch at all: this is an anomaly, not "nothing to do".
 			//
-			// 最可能的原因是上游没有提交（无改动，或者提交失败但
-			// 状态没被更新）。静默返回 done 会让整次运行看起来成功，
-			// 而实际上没有任何改动被合进来 —— 那种假成功最难查。
+			// Most likely cause is upstream didn't commit (no changes, or commit failed but
+			// status wasn't updated). Silently returning done would make the whole run look
+			// successful while actually nothing was merged — that kind of fake success is hardest to debug.
 			final = "failed"
 			n.state.Status = "failed"
 			n.state.Activity = "没有可合并的分支"
@@ -1104,7 +1656,7 @@ func (c *CrewService) runIntegrator(run *crewRun, n *crewNode, task StartTask) s
 				"声明了上游 %s，但它们都没有提交分支；检查上游是否真的改了文件",
 				strings.Join(task.DependsOn, ", "))
 		} else {
-			// 没声明上游：整合节点本来就没活干，这是合法的空操作。
+			// No upstream declared: the integrator has no work, which is a valid no-op.
 			n.state.Status = "done"
 			n.state.Activity = "没有需要合并的分支"
 		}
@@ -1112,10 +1664,10 @@ func (c *CrewService) runIntegrator(run *crewRun, n *crewNode, task StartTask) s
 		return final
 	}
 
-	// 不是 git 仓库：没法合并。
+	// Not a git repo: can't merge.
 	//
-	// 这不是错误，而是「合并这个动作在这里没有意义」。非 git 项目
-	// 本来就没有分支隔离，各节点的改动是直接落在同一个目录上的。
+	// This is not an error, rather "the merge action is meaningless here". Non-git projects
+	// have no branch isolation in the first place; node changes land directly in the same directory.
 	if !canUseWorktree(run.root) {
 		n.mu.Lock()
 		n.state.Status = "done"
@@ -1125,7 +1677,7 @@ func (c *CrewService) runIntegrator(run *crewRun, n *crewNode, task StartTask) s
 		return "done"
 	}
 
-	// 冲突时让 agent 试一次。关掉这个开关就退回「冲突一律交给人」。
+	// Let the agent try once on conflict. Turning this off falls back to "all conflicts go to humans".
 	opts := MergeOptions{Verify: task.Verify.Commands}
 	if c.resolveConflicts {
 		opts.Resolver = &AdapterResolver{
@@ -1169,9 +1721,9 @@ func (c *CrewService) runIntegrator(run *crewRun, n *crewNode, task StartTask) s
 		return "failed"
 	default:
 		n.state.Status = "done"
-		// 冲突是 agent 解的时候，状态行要说清楚 ——
-		// 「已合并」和「agent 解了冲突后已合并」对用户的含义不同：
-		// 后者值得他看一眼 diff。
+		// When the agent resolved a conflict, the status line must say so clearly —
+		// "merged" and "merged after agent conflict resolution" mean different things to the user;
+		// the latter deserves a look at the diff.
 		switch {
 		case outcome.Resolved && len(outcome.Warnings) > 0:
 			n.state.Activity = "agent 解了冲突（有警告），已合并"
@@ -1190,15 +1742,16 @@ func (c *CrewService) runIntegrator(run *crewRun, n *crewNode, task StartTask) s
 	}
 }
 
-// branchesOf 取若干节点已提交的分支。
+// branchesOf gets the committed branches of several nodes.
 //
-// dependsOn 里是节点的**名字**（用户在 StartRequest 里写的就是名字，
-// 建图时内部转成 id）。这里必须做同样的转换 —— 直接拿名字当 id 查
-// 会一个都查不到，于是「没有分支可合」并返回 done。那种假成功
-// 比报错难查得多：日志说合并成功，主仓库却什么都没变。
+// dependsOn contains node **names** (what users write in StartRequest; converted to ids
+// internally when building the graph). We must do the same conversion here — looking up by
+// name as id finds nothing, leading to "no branches to merge" and returning done. That kind
+// of fake success is much harder to debug than an error: logs say merge succeeded, but the
+// main repo is unchanged.
 //
-// 跳过没提交的节点（空改动或非 git）：它们没有分支可合，
-// 而把空字符串传给 git 会得到一个含义不明的错误。
+// Skip nodes without a commit (no changes or non-git): they have no branch to merge,
+// and passing an empty string to git yields a confusing error.
 func (c *CrewService) branchesOf(run *crewRun, dependsOn []string) []string {
 	run.mu.RLock()
 	nodes := append([]*crewNode(nil), run.nodes...)
@@ -1213,7 +1766,7 @@ func (c *CrewService) branchesOf(run *crewRun, dependsOn []string) []string {
 
 	var out []string
 	for _, dep := range dependsOn {
-		// 先按名字找，找不到再按 id —— 让调用方两种写法都能用。
+		// Look up by name first, then by id — so callers can use either form.
 		nd := byName[dep]
 		if nd == nil {
 			nd = byID[dep]
@@ -1231,7 +1784,7 @@ func (c *CrewService) branchesOf(run *crewRun, dependsOn []string) []string {
 	return out
 }
 
-// Stop 停止一次运行。
+// Stop ends the whole run: lead and all unfinished members become stopped together.
 func (c *CrewService) Stop(projectID string) string {
 	c.mu.RLock()
 	run := c.runs[projectID]
@@ -1242,26 +1795,67 @@ func (c *CrewService) Stop(projectID string) string {
 
 	run.mu.RLock()
 	nodes := append([]*crewNode(nil), run.nodes...)
+	lead := run.lead
+	runCancel := run.cancel
 	run.mu.RUnlock()
 
+	now := c.now().UnixMilli()
+	all := append([]*crewNode(nil), nodes...)
+	if lead != nil {
+		all = append(all, lead)
+	}
+
+	// Mark stopped before cancelling context: when the runner wraps up it sees stopped and
+	// stays stopped, instead of accidentally becoming failed or remaining pending.
 	stopped := 0
-	for _, n := range nodes {
+	for _, n := range all {
 		n.mu.Lock()
-		if n.cancel != nil {
-			n.cancel()
+		switch n.state.Status {
+		case "active", "pending", "waiting", "paused":
+			n.stopped = true
+			n.paused = false
+			n.interrupted = true
+			n.state.Status = "stopped"
+			n.state.Activity = "已停止"
+			n.state.Error = ""
+			if n.state.Ended == 0 {
+				n.state.Ended = now
+			}
 			stopped++
 		}
+		cancel := n.cancel
 		n.mu.Unlock()
+		abortNodeApproval(n)
+		if cancel != nil {
+			cancel()
+		}
 	}
-	c.emitUpdate(projectID)
-	return fmt.Sprintf("已停止 %d 个节点", stopped)
+	if runCancel != nil {
+		runCancel()
+	}
+
+	run.mu.Lock()
+	for i := range run.assignments {
+		switch run.assignments[i].Status {
+		case "running", "pending", "queued":
+			run.assignments[i].Status = "stopped"
+			if run.assignments[i].Ended == 0 {
+				run.assignments[i].Ended = now
+			}
+		}
+	}
+	run.mu.Unlock()
+
+	c.appendRunEvent(run, CrewEvent{Kind: "run_stopped", Reason: fmt.Sprintf("stopped nodes: %d", stopped)})
+	c.emitUpdate(run.id)
+	return fmt.Sprintf("已结束 %d 个节点", stopped)
 }
 
-// Accept 把一次运行的合并结果接到用户当前分支。
+// Accept merges a run's merge result into the user's current branch.
 //
-// 这是唯一会改动用户工作区的操作，所以它做完整的前置检查，
-// 并且失败时回退到接受前的提交。前端应当把它做成需要确认的
-// 动作，而不是顺手点一下就执行。
+// This is the only operation that modifies the user's workspace, so it does full pre-checks
+// and on failure rolls back to the pre-accept commit. The frontend should make it a
+// confirmation-required action rather than a casual click.
 func (c *CrewService) Accept(projectID string) (string, error) {
 	c.mu.RLock()
 	run := c.runs[projectID]
@@ -1273,6 +1867,7 @@ func (c *CrewService) Accept(projectID string) (string, error) {
 	run.mu.RLock()
 	accepted := run.accepted
 	root := run.root
+	runID := run.id
 	run.mu.RUnlock()
 
 	if accepted {
@@ -1288,14 +1883,17 @@ func (c *CrewService) Accept(projectID string) (string, error) {
 	run.accepted = true
 	run.acceptedSHA = res.SHA
 	run.mu.Unlock()
+	c.markCrewTicketResolved(run, "accepted", "已接受合并结果")
+	cleanupRunArtifacts(root, runID, true)
+	c.archiveRun(run)
 
 	c.emitUpdate(projectID)
 	return res.Message, nil
 }
 
-// Discard 丢掉一次运行的合并结果。
+// Discard drops a run's merge result.
 //
-// 只删合并分支，不动用户的工作区，所以不需要前置检查。
+// Only deletes the merge branch, doesn't touch the user's workspace, so no pre-checks needed.
 func (c *CrewService) Discard(projectID string) (string, error) {
 	c.mu.RLock()
 	run := c.runs[projectID]
@@ -1306,15 +1904,25 @@ func (c *CrewService) Discard(projectID string) (string, error) {
 
 	run.mu.RLock()
 	root := run.root
+	runID := run.id
 	run.mu.RUnlock()
 
 	if err := DiscardRun(root, projectID); err != nil {
 		return "", err
 	}
+	run.mu.Lock()
+	run.mergeStatus = "discarded"
+	run.mergeBranch = ""
+	run.mergedBranches = nil
+	run.mu.Unlock()
+	c.markCrewTicketResolved(run, "discarded", "已丢弃合并结果")
+	cleanupRunArtifacts(root, runID, true)
+	c.archiveRun(run)
+	c.emitUpdate(projectID)
 	return "已丢弃运行 " + projectID + " 的合并结果", nil
 }
 
-// emitUpdate 把一次运行的最新树推给前端。
+// emitUpdate pushes the latest tree of a run to the frontend.
 func (c *CrewService) emitUpdate(projectID string) {
 	c.mu.RLock()
 	run := c.runs[projectID]
@@ -1322,24 +1930,30 @@ func (c *CrewService) emitUpdate(projectID string) {
 	if run == nil {
 		return
 	}
+	run.mu.RLock()
+	crewID := run.crewID
+	run.mu.RUnlock()
 	emitChatEvent("anser:crew:update", struct {
 		Project string    `json:"project"`
+		Crew    string    `json:"crew,omitempty"`
 		Tree    CrewAgent `json:"tree"`
-	}{Project: projectID, Tree: run.snapshot()})
+	}{Project: projectID, Crew: crewID, Tree: run.snapshot()})
 }
 
 /* ------------------------------------------------------------------ */
-/* 角色                                                                */
+/* Roles                                                               */
 /* ------------------------------------------------------------------ */
 
-// modelForRole 按角色选模型档位。
-// 这是 crew 省钱的第二个机制：贵的模型只用在判断上，不用在执行上。 规划与审阅影响全局，值得用最强的；实现是量大的机械活，中档就够。
+// modelForRole picks the model tier by role.
+// This is crew's second cost-saving mechanism: expensive models only for judgment,
+// not execution. Planning and review affect everything, worth the strongest;
+// implementation is high-volume mechanical work, mid-tier is enough.
 //
-// 注意这里返回空字符串时表示「用 agent 自己的默认模型」。
-// 不硬编码具体模型名 —— 不同机器上装了哪些 provider 是不一样的，
-// 写死一个 anthropic/xxx 在没配该 provider 的机器上会直接报错。
-// 要指定模型请在 StartRequest.Model 或 StartTask.Model 里给，
-// 或者用 SetModels 配置角色档位。
+// Note returning empty string here means "use the agent's own default model".
+// Don't hardcode concrete model names — different machines have different providers installed,
+// and hardcoding anthropic/xxx errors on machines without that provider.
+// To specify a model, give StartRequest.Model or StartTask.Model,
+// or configure role tiers with SetModels.
 func (c *CrewService) modelForRole(role string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -1351,49 +1965,94 @@ func (c *CrewService) modelForRole(role string) string {
 	return ""
 }
 
-// SetModels 配置角色到模型的映射。
+// SetModels configures the role-to-model mapping.
 //
-// 前端设置页可以调它：planner 用最强模型、implementer 用便宜的，
-// 这套策略因机器而异，不该写死在代码里。
+// The frontend settings page can call it: planner uses the strongest model,
+// implementer uses a cheap one; this policy varies by machine and shouldn't be hardcoded.
 func (c *CrewService) SetModels(models map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.models = models
 }
 
-// SetMaxParallel 配置默认并行度。
+// SetMaxParallel configures the default parallelism.
 //
-// 0 或负数表示串行。并行只在写集不相交时安全，
-// 所以默认值必须是串行 —— 显式打开而不是显式关闭。
+// 0 or negative means serial. Parallelism is only safe when write sets are disjoint,
+// so the default must be serial — explicitly enable rather than explicitly disable.
 func (c *CrewService) SetMaxParallel(n int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.maxParallel = n
 }
 
-// SetResolveConflicts 配置冲突时是否让 agent 试一次。
+// GuardLimits returns the current run guard settings.
+func (c *CrewService) GuardLimits() CrewGuardLimits {
+	if c == nil {
+		return defaultCrewGuardLimits()
+	}
+	c.guardMu.RLock()
+	defer c.guardMu.RUnlock()
+	return c.guard
+}
+
+// SetGuardLimits updates and persists run guard settings. New settings apply to runs started after.
+func (c *CrewService) SetGuardLimits(limits CrewGuardLimits) error {
+	normalized := normalizeCrewGuardLimits(limits)
+	c.guardMu.Lock()
+	c.guard = normalized
+	c.guardMu.Unlock()
+
+	crewSettingsMu.Lock()
+	st := loadCrewSettings()
+	st.Guard = &normalized
+	saveCrewSettings(st)
+	crewSettingsMu.Unlock()
+	return nil
+}
+
+// SetResolveConflicts configures whether to let an agent try once on conflict.
 //
-// 关掉它等于「冲突一律交给人」。注意它只控制「试不试」：
-// 即使开着，agent 的解决也要通过存活检查和验证才被接受 ——
-// 那个检查没有开关，因为它的作用正是防止 agent 悄悄删掉实现。
+// Turning it off equals "all conflicts go to humans". Note it only controls "whether to try":
+// even when on, the agent's resolution must pass the survival check and verification to be
+// accepted — that check has no switch, because its purpose is to prevent the agent from
+// silently deleting an implementation.
 func (c *CrewService) SetResolveConflicts(on bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.resolveConflicts = on
 }
 
-// GatewayInfo 是网关的连接信息，供界面显示「怎么从外部发起」。
+// BoardEnabled returns whether the team shared board is enabled.
+func (c *CrewService) BoardEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return !c.boardDisabled
+}
+
+// SetBoardEnabled toggles the team shared board (takes effect for subsequent new runs) and persists it.
+func (c *CrewService) SetBoardEnabled(on bool) {
+	c.mu.Lock()
+	c.boardDisabled = !on
+	c.mu.Unlock()
+	crewSettingsMu.Lock()
+	st := loadCrewSettings()
+	st.BoardEnabled = on
+	saveCrewSettings(st)
+	crewSettingsMu.Unlock()
+}
+
+// GatewayInfo is the gateway connection info, for the UI to show "how to start from outside".
 type GatewayInfo struct {
-	// URL 是基地址，空表示网关没启动。
+	// URL is the base address; empty means the gateway isn't started.
 	URL string `json:"url"`
-	// Example 是一条可以直接粘贴到终端的示例命令。
+	// Example is a sample command that can be pasted directly into a terminal.
 	Example string `json:"example"`
 }
 
-// Gateway 返回网关信息。
+// Gateway returns gateway info.
 //
-// 界面用它显示「从终端发起」的命令：网关是外部入口，
-// 但用户需要知道它在哪个端口、怎么调，否则等于不存在。
+// The UI uses it to show the "start from terminal" command: the gateway is an external entry point,
+// but the user needs to know which port it's on and how to call it, otherwise it might as well not exist.
 func (c *CrewService) Gateway() GatewayInfo {
 	g := gateway
 	if g == nil {
@@ -1410,7 +2069,7 @@ func (c *CrewService) Gateway() GatewayInfo {
 	return GatewayInfo{URL: url, Example: example}
 }
 
-// firstPositive 返回第一个正整数，都没有则返回 1。
+// firstPositive returns the first positive integer, or 1 if none.
 func firstPositive(vals ...int) int {
 	for _, v := range vals {
 		if v > 0 {
@@ -1420,7 +2079,7 @@ func firstPositive(vals ...int) int {
 	return 1
 }
 
-// iconForRole 给节点选图标。前端的图标名是固定枚举。
+// iconForRole picks an icon for a node. Frontend icon names are a fixed enum.
 func iconForRole(role string) string {
 	switch role {
 	case "planner":
@@ -1430,8 +2089,8 @@ func iconForRole(role string) string {
 	case "implementer":
 		return "codex"
 	case "integrator":
-		// 合并节点不是一个 agent，但它需要在前端有个图标。
-		// 复用 opencode 的标记，因为它是「执行器自己的动作」。
+		// The integrator node isn't an agent, but it needs an icon in the frontend.
+		// Reuse the opencode mark, since it is "the executor's own action".
 		return "opencode"
 	default:
 		return "opencode"
@@ -1439,24 +2098,19 @@ func iconForRole(role string) string {
 }
 
 /* ------------------------------------------------------------------ */
-/* 演示树                                                              */
+/* Demo tree                                                           */
 /* ------------------------------------------------------------------ */
 
-// treeFor 按项目 ID 取对应的演示树。
-// 单独抽出来，是因为 Projects() 也要遍历这些树来统计状态计数 ——
-// 两处各写一份 switch 迟早会漏掉新增的项目。
-func treeFor(projectID string, started int64) CrewAgent {
-	switch projectID {
-	case "api-server":
-		return apiServerTree(started)
-	case "docs-site":
-		return docsSiteTree(started)
-	default:
-		return webShopTree(started)
-	}
+// treeFor returns the demo tree.
+//
+// There's only one demo project now, so no dispatch by ID is needed — keeping this
+// function is to keep call sites stable: when adding multiple demo trees again later,
+// only this one place needs changing.
+func treeFor(started int64) CrewAgent {
+	return demoTree(started)
 }
 
-// workspacePath 返回一次运行的工作区根目录，供调试用。
+// workspacePath returns the workspace root dir of a run, for debugging.
 func (c *CrewService) workspacePath(projectID string) string {
 	return filepath.Join(c.repoRoot, ".anser", "runs", projectID)
 }

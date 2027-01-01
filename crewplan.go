@@ -7,46 +7,54 @@ import (
 	"strings"
 )
 
-// 任务图的两种来源。
+// Two sources for the task graph.
 //
-// 调用方可以给出完整任务列表（可控、可复现），也可以只给目标让
-// planner 拆解（体验好，但依赖模型输出格式）。两条路径最终都产出
-// 同一个 []StartTask，执行器不需要知道图是谁画的。
+// Callers can provide a complete task list (controllable, reproducible), or just a
+// goal and let the planner decompose it (nice experience, but depends on model output
+// format). Both paths eventually produce the same []StartTask, so the executor doesn't
+// need to know who drew the graph.
 
-// RunRequest 是网关接受的请求体。
+// RunRequest is the body accepted by the gateway.
 //
-// 和 StartRequest 分开而不是复用：StartRequest 是内部结构，
-// 字段会随执行器演进；这是对外契约，改动要谨慎。
+// Kept separate from StartRequest instead of reused: StartRequest is an internal
+// structure whose fields evolve with the executor; this is an external contract,
+// so changes must be careful.
 type RunRequest struct {
-	// Goal 是这次要完成的事，一句话。
+	// Goal is what this run should accomplish, in one sentence.
 	Goal string `json:"goal"`
-	// Tasks 是可选的完整任务列表。给了就不调 planner。
+	// Tasks is an optional complete task list. If given, the planner is not called.
 	Tasks []RunTask `json:"tasks,omitempty"`
-	// Model 是默认模型，空则用 agent 默认值。
+	// Model is the default model; empty uses the agent default.
 	Model string `json:"model,omitempty"`
-	// MaxParallel 是并行度，0 表示串行。
+	// MaxParallel is the parallelism; 0 means serial.
 	MaxParallel int `json:"maxParallel,omitempty"`
-	// Dir 是工作目录，空则用服务当前目录。
+	// Dir is the working directory; empty uses the service's current directory.
 	Dir string `json:"dir,omitempty"`
+	// Workflow, when non-empty, runs in deterministic workflow mode (ignores Tasks).
+	Workflow *CrewWorkflow `json:"workflow,omitempty"`
 }
 
-// RunTask 是请求里的一个任务。
+// RunTask is one task in the request.
 type RunTask struct {
 	Name      string   `json:"name"`
 	Role      string   `json:"role,omitempty"`
+	Agent     string   `json:"agent,omitempty"`
+	Model     string   `json:"model,omitempty"`
 	Prompt    string   `json:"prompt"`
 	Produces  []string `json:"produces,omitempty"`
 	Notes     []string `json:"notes,omitempty"`
 	Needs     []string `json:"needs,omitempty"`
 	Writes    []string `json:"writes,omitempty"`
 	DependsOn []string `json:"dependsOn,omitempty"`
-	// NoVerify 关掉这个节点的验证闸门。
+	// NoVerify disables this node's verification gate.
 	NoVerify bool `json:"noVerify,omitempty"`
-	// Verify 是显式验证命令，空则按项目类型推断。
+	// Verify is an explicit verification command; empty infers from project type.
 	Verify []string `json:"verify,omitempty"`
+	// Retries is the automatic retry count after failure (max 5).
+	Retries int `json:"retries,omitempty"`
 }
 
-// ToStartRequest 把网关请求转成执行器的请求。
+// ToStartRequest converts the gateway request into the executor's request.
 func (r RunRequest) ToStartRequest() StartRequest {
 	req := StartRequest{
 		Goal:        r.Goal,
@@ -61,6 +69,8 @@ func (r RunRequest) ToStartRequest() StartRequest {
 		req.Tasks = append(req.Tasks, StartTask{
 			Name:      t.Name,
 			Role:      role,
+			Agent:     strings.TrimSpace(t.Agent),
+			Model:     strings.TrimSpace(t.Model),
 			Prompt:    t.Prompt,
 			Produces:  t.Produces,
 			Notes:     t.Notes,
@@ -69,13 +79,14 @@ func (r RunRequest) ToStartRequest() StartRequest {
 			DependsOn: t.DependsOn,
 			NoVerify:  t.NoVerify,
 			Verify:    Verify{Commands: t.Verify},
+			Retries:   t.Retries,
 		})
 	}
 	return req
 }
 
-// 角色白名单。写错角色名会让节点用一个意外的模型档位，
-// 而那在运行中很难察觉 —— 所以在解析阶段就归一化。
+// Role allowlist. A typo in a role name would make a node use an unexpected model
+// tier on the fly, which is hard to notice during a run — so normalize during parsing.
 var validRoles = map[string]bool{
 	"planner":     true,
 	"implementer": true,
@@ -83,10 +94,10 @@ var validRoles = map[string]bool{
 	"integrator":  true,
 }
 
-// normalizeRole 把角色名归一到白名单里的一个。
+// normalizeRole normalizes a role name into one from the allowlist.
 //
-// 认不出时退化成 implementer 而不是报错：调用方写 "coder"、
-// "developer" 这类近义词是很自然的事，为此让整次运行失败不值得。
+// Unknown names fall back to implementer instead of erroring: callers naturally
+// write synonyms like "coder" or "developer", and failing the whole run for that isn't worth it.
 func normalizeRole(role string) string {
 	r := strings.ToLower(strings.TrimSpace(role))
 	if validRoles[r] {
@@ -105,11 +116,11 @@ func normalizeRole(role string) string {
 	return "implementer"
 }
 
-// planPrompt 让 planner 输出一份机器可读的任务图。
+// planPrompt makes the planner output a machine-readable task graph.
 //
-// 要求 JSON 而不是 Markdown 表格：表格需要解析器，而解析器一旦
-// 遇到模型的自由发挥就会失败。JSON 至少有个明确的语法边界，
-// 而且可以用 ExtractJSON 从包裹它的说明文字里挖出来。
+// Require JSON rather than a Markdown table: tables need a parser, and a parser
+// fails as soon as the model improvises. JSON at least has a clear grammar boundary,
+// and ExtractJSON can dig it out of surrounding explanatory text.
 func planPrompt(goal string) string {
 	var b strings.Builder
 	b.WriteString("把下面这个目标拆成若干可独立执行的子任务。\n\n")
@@ -143,17 +154,18 @@ func planPrompt(goal string) string {
 	return b.String()
 }
 
-// jsonObjectPattern 找一个 JSON 对象。
+// jsonObjectPattern finds a JSON object.
 //
-// 用非贪婪匹配最外层的 `{...}`：模型常把 JSON 包在 ```json 块里，
-// 也可能前后加一句「好的，这是计划」。这个正则能挖出对象本身。
-// 不追求严格正确 —— 解析失败会在下一步暴露，而那时错误信息
-// 比正则更难懂，所以这里宁可宽松。
+// Non-greedy match the outermost `{...}`: models often wrap JSON in ```json blocks
+// and may add a sentence like "Sure, here's the plan" before or after. This regex
+// digs out the object itself. It doesn't aim for strict correctness — parse failures
+// surface in the next step, where error messages are clearer than regex ones, so
+// being lenient here is fine.
 var jsonObjectPattern = regexp.MustCompile(`(?s)\{.*\}`)
 
-// ExtractJSON 从一段文本里挖出 JSON 对象。
+// ExtractJSON digs a JSON object out of a text.
 func ExtractJSON(s string) (string, error) {
-	// 先试 ```json 代码块。
+	// Try a ```json code block first.
 	if i := strings.Index(s, "```json"); i >= 0 {
 		rest := s[i+len("```json"):]
 		if j := strings.Index(rest, "```"); j >= 0 {
@@ -163,7 +175,7 @@ func ExtractJSON(s string) (string, error) {
 			}
 		}
 	}
-	// 再试裸的 ``` 块。
+	// Then try a bare ``` block.
 	if i := strings.Index(s, "```"); i >= 0 {
 		rest := s[i+3:]
 		if j := strings.Index(rest, "```"); j >= 0 {
@@ -173,23 +185,24 @@ func ExtractJSON(s string) (string, error) {
 			}
 		}
 	}
-	// 最后从整段文本里找。
+	// Finally search the whole text.
 	if m := jsonObjectPattern.FindString(s); m != "" {
 		return m, nil
 	}
 	return "", fmt.Errorf("找不到 JSON 对象")
 }
 
-// planResult 是 planner 输出的结构。
+// planResult is the planner output structure.
 type planResult struct {
 	Tasks []RunTask `json:"tasks"`
 }
 
-// ParsePlan 解析 planner 的输出。
+// ParsePlan parses the planner's output.
 //
-// 校验比 ExtractJSON 严格：名字非空且唯一、依赖必须存在、
-// 角色归一化。这些错误如果留到执行阶段，会在建图时以
-// 「悬空依赖」之类的形式出现，而那时已经不知道该怪谁。
+// Validation is stricter than ExtractJSON: names non-empty and unique, dependencies
+// must exist, roles normalized. If these errors were left to execution, they'd surface
+// while building the graph as "dangling dependency" etc., when it's too late to know
+// who to blame.
 func ParsePlan(text string) ([]RunTask, error) {
 	raw, err := ExtractJSON(text)
 	if err != nil {
@@ -204,7 +217,7 @@ func ParsePlan(text string) ([]RunTask, error) {
 		return nil, fmt.Errorf("planner 没有产出任何任务")
 	}
 
-	// 名字唯一且非空。
+	// Names unique and non-empty.
 	names := map[string]bool{}
 	for i := range res.Tasks {
 		t := &res.Tasks[i]
@@ -219,7 +232,7 @@ func ParsePlan(text string) ([]RunTask, error) {
 		t.Role = normalizeRole(t.Role)
 	}
 
-	// 依赖必须存在。
+	// Dependencies must exist.
 	for _, t := range res.Tasks {
 		for _, dep := range t.DependsOn {
 			if dep == t.Name {
@@ -231,7 +244,7 @@ func ParsePlan(text string) ([]RunTask, error) {
 		}
 	}
 
-	// 环检测：复用执行器的建图逻辑，保证两边判断一致。
+	// Cycle detection: reuse the executor's graph-building logic so both sides agree.
 	ids := make([]string, len(res.Tasks))
 	for i := range res.Tasks {
 		ids[i] = fmt.Sprintf("t%d", i)

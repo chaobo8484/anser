@@ -1,39 +1,40 @@
 import { useEffect, useRef } from 'react'
 
 /**
- * 侧边栏的「火炬」高亮，移植自 yetone/magpie 的 navlamp.js。
+ * Sidebar "torch" highlight.
  *
- * 指针在侧边栏移动时，行文字按到指针的距离被点亮：
- * 指针正下方的字最亮，同行的其余部分亮一档，其他行保持原色。
- * 光晕半径 36px，跟随指针带一点延迟（每帧插值 0.22）。
+ * When the pointer moves over the sidebar, row text lights up based on distance to the pointer:
+ * text directly under the pointer is brightest, the rest of the same row lights up one step,
+ * and other rows keep their original color.
+ * Glow radius is 36px and follows the pointer with slight lag (interpolates 0.22 per frame).
  *
- * 实现要点：
- *   - 只改 CSS 变量（--si 亮度、--lx 指针横向位置），不碰 DOM 结构
- *   - 文字用 background-clip: text + 径向渐变实现「局部点亮」
- *   - 图标单独计算：亮度取文字在图标中心处的值（--iw）
- *   - 触屏不点亮，减少动效时直接定位不插值
+ * Implementation notes:
+ *   - Only modifies CSS variables (--si brightness, --lx pointer x position); does not touch DOM structure
+ *   - Text uses background-clip: text + radial-gradient for "local illumination"
+ *   - Icons are computed separately: brightness takes the text's value at the icon center (--iw)
+ *   - No lighting on touch, and with reduced motion it snaps directly with no interpolation
  *
- * 对应 CSS 在 style.css 的 .navlamp 区块。
+ * Corresponding CSS lives in the .navlamp block of style.css.
  */
 
-/** 光晕半径，与 CSS 的 radial-gradient 36px 一致。 */
+/** Glow radius, matching the 36px radial-gradient in CSS. */
 const REACH = 36
 
-/** 指针到某点的距离占半径的比例，换算成亮度 0–1。 */
+/** Pointer-to-point distance as a fraction of the radius, converted to brightness 0-1. */
 function heat(distance: number): number {
   const d = distance / REACH
-  // 渐变的三段：12% 内全亮，45% 处降到 45%，边缘为 0
+  // Three gradient segments: full brightness within 12%, drops to 45% at 45%, 0 at the edge
   if (d <= 0.12) return 1
   if (d <= 0.45) return 1 - ((d - 0.12) / 0.33) * 0.55
   return Math.max(0, 0.45 * (1 - (d - 0.45) / 0.55))
 }
 
 interface LitRow {
-  /** 行的文字节点，亮度写在这里 */
+  /** Text node of the row; brightness is written here */
   word: HTMLElement
-  /** 行的图标节点，单独算亮度 */
+  /** Icon node of the row; brightness computed separately */
   icon: SVGElement | null
-  /** 当前亮度 0–1 */
+  /** Current brightness 0-1 */
   value: number
 }
 
@@ -41,7 +42,7 @@ export function useNavLamp(
   containerRef: React.RefObject<HTMLElement | null>,
   enabled: boolean,
 ): void {
-  // 每行的亮度状态。用 Map 而不是 state，避免每帧触发 React 重渲染
+  // Per-row brightness state. A Map instead of state so we do not trigger React re-renders every frame
   const litRef = useRef(new Map<HTMLElement, LitRow>())
   const pointerRef = useRef({ at: null as HTMLElement | null, x: 0, targetX: 0 })
   const rafRef = useRef(0)
@@ -50,14 +51,14 @@ export function useNavLamp(
     const container = containerRef.current
     if (!container || !enabled) return
 
-    // CSS 的 .navlamp 作用域，与 Magpie 一样挂在 html 上
+    // CSS .navlamp scope, attached to html
     document.documentElement.classList.add('navlamp')
 
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const lit = litRef.current
     const pointer = pointerRef.current
 
-    // 从事件目标往上找最近的可点亮行
+    // Walk up from the event target to the nearest lightable row
     const rowOf = (target: EventTarget | null): { row: HTMLElement; word: HTMLElement } | null => {
       if (!(target instanceof Element)) return null
       const row = target.closest<HTMLElement>('.nav-row')
@@ -71,7 +72,7 @@ export function useNavLamp(
       rafRef.current = 0
       const { at, x, targetX } = pointer
 
-      // 插值：减少动效时直接到位，否则每帧走 22%
+      // Interpolation: snap directly with reduced motion, otherwise move 22% per frame
       const nextX = reduced ? targetX : x + (targetX - x) * 0.22
       pointer.x = nextX
       let busy = Math.abs(targetX - nextX) > 0.3
@@ -83,7 +84,7 @@ export function useNavLamp(
           ? to
           : entry.value + (to - entry.value) * (to > entry.value ? 0.22 : 0.1)
 
-        // 完全熄灭且已移除：清掉变量，不再占用
+        // Fully off and removed: clear variables and stop tracking
         if (!to && (now < 0.01 || !word.isConnected)) {
           lit.delete(word)
           for (const el of [word, entry.icon]) {
@@ -101,7 +102,7 @@ export function useNavLamp(
 
         word.classList.add('lit')
         word.style.setProperty('--si', now.toFixed(3))
-        // --lx 是指针在文字内的横向位置，径向渐变的圆心
+        // --lx is the pointer's horizontal position within the text, the center of the radial gradient
         word.style.setProperty('--lx', `${(nextX - word.getBoundingClientRect().left).toFixed(1)}px`)
 
         if (entry.icon) {
@@ -109,7 +110,7 @@ export function useNavLamp(
           const centre = box.left + box.width / 2
           entry.icon.classList.add('lit')
           entry.icon.style.setProperty('--si', now.toFixed(3))
-          // 图标亮度取「文字在该点处应有的亮度」，所以指针滑过文字时图标会跟着明暗
+          // Icon brightness takes "the brightness text should have at that point", so icons brighten and dim as the pointer slides across the text
           entry.icon.style.setProperty('--iw', heat(Math.abs(nextX - centre)).toFixed(3))
         }
       }
@@ -122,7 +123,7 @@ export function useNavLamp(
     }
 
     const onPointerMove = (e: PointerEvent) => {
-      // 触屏不点亮：手指没有「悬停」这回事
+      // No lighting on touch: fingers have no "hover"
       if (e.pointerType === 'touch') return
       const hit = rowOf(e.target)
       const word = hit?.word ?? null
@@ -133,7 +134,7 @@ export function useNavLamp(
       if (word !== pointer.at) {
         pointer.at = word
         if (word) {
-          // 第一次进入时登记这一行
+          // Register this row the first time the pointer enters it
           if (!lit.has(word)) {
             const row = word.parentElement
             const icon = row?.querySelector<SVGElement>(':scope > svg') ?? null
@@ -157,7 +158,7 @@ export function useNavLamp(
       container.removeEventListener('pointerleave', onLeave)
       cancelAnimationFrame(rafRef.current)
       rafRef.current = 0
-      // 清理所有残留的 lit 类与变量
+      // Clean up all remaining lit classes and variables
       for (const [word, entry] of lit) {
         for (const el of [word, entry.icon]) {
           if (!el) continue

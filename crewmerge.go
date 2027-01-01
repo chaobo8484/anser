@@ -9,45 +9,49 @@ import (
 	"strings"
 )
 
-// 合并：把各节点分支上的改动收拢到一条主线上。
+// Merging: collect changes from each node's branch onto a single main line.
 //
-// 这里有一个前提经常被忽略：**agent 写出的文件默认不在分支上**。
-// `git worktree add -B` 只创建分支，agent 的写入留在工作区里，
-// 是未提交改动。没有 Commit 这一步，「合并分支」什么也合不到 ——
-// 而且不会报错，因为空合并是合法的。那种静默失败最难查。
+// An often-overlooked premise: **files written by an agent are not on the
+// branch by default**. `git worktree add -B` only creates a branch; agent writes
+// remain uncommitted in the workspace. Without the Commit step, "merge branch"
+// merges nothing — and reports no error, because an empty merge is valid. That
+// kind of silent failure is the hardest to debug.
 //
-// 关于「不做自动合并」：Conductor 的结论是不自动解决冲突，
-// 冲突交给 agent、审查交给人。这里遵循同样的原则 —— 执行器
-// 只做机械的部分（提交、尝试合并），冲突就停下并交出来，
-// 绝不猜「保留谁的那一行」。
+// On "no automatic merging": conflict resolution is not automatic; conflicts go
+// to an agent, review goes to a human. This follows the same principle — the
+// executor only does the mechanical part (commit, attempt merge), stops and
+// hands over on conflict, and never guesses "whose line to keep".
 
-// CommitResult 是一次节点提交的结果。
+// CommitResult is the result of one node commit.
 type CommitResult struct {
-	// Committed 为 false 表示没有可提交的改动。
+	// Committed is false when there are no changes to commit.
 	//
-	// 这不是错误：一个只读节点（比如审查员）本来就不改文件。
-	// 但如果它声明了 Writes 却什么都没改，调用方值得知道。
+	// This is not an error: a read-only node (such as a reviewer) does not
+	// modify files in the first place. But if it declared Writes and changed
+	// nothing, callers may want to know.
 	Committed bool
-	// SHA 是提交号，Committed 为 true 时有效。
+	// SHA is the commit hash, valid when Committed is true.
 	SHA string
-	// Files 是这次提交涉及的文件数。
+	// Files is the number of files involved in this commit.
 	Files int
 }
 
-// CommitWorkspace 把节点工作区里的改动提交到它自己的分支。
+// CommitWorkspace commits changes in the node's workspace to its own branch.
 //
-// 只提交 `git add -A` 会带上的东西。工作区是节点的私有副本，
-// 所以「全部提交」在这里是安全的 —— 没有别人的改动会混进来。
+// It commits exactly what `git add -A` would stage. The workspace is the node's
+// private copy, so "commit everything" is safe here — no one else's changes can
+// mix in.
 //
-// 空提交要跳过而不是硬造一个：一个没改任何文件的节点留下空提交，
-// 会让后续的合并历史里充满噪声，也让「这个节点到底做了什么」
-// 变得需要点开每个提交才能回答。
+// Empty commits must be skipped rather than fabricated: a node that changed no
+// files would leave empty commits that fill later merge history with noise and
+// make "what did this node actually do" require opening every commit.
 func CommitWorkspace(ws *Workspace, nodeName string) (CommitResult, error) {
 	if ws == nil || ws.root == "" || ws.Branch == "" {
 		return CommitResult{}, nil
 	}
 
-	// 先看有没有改动。`git status --porcelain` 为空表示干净。
+	// First check whether there are changes. Empty `git status --porcelain`
+	// means clean.
 	status, err := gitIn(ws.Dir, "status", "--porcelain")
 	if err != nil {
 		return CommitResult{}, fmt.Errorf("提交: 检查状态: %w", err)
@@ -60,13 +64,14 @@ func CommitWorkspace(ws *Workspace, nodeName string) (CommitResult, error) {
 		return CommitResult{}, fmt.Errorf("提交: git add: %w", err)
 	}
 
-	// 用固定格式的提交信息：一眼能看出是哪个节点、哪次运行。
+	// Use a fixed commit message format so the node and run are obvious at a
+	// glance.
 	msg := "anser: " + nodeName
 	if _, err := gitIn(ws.Dir, "commit", "-m", msg, "--no-verify"); err != nil {
-		// --no-verify 跳过 pre-commit 钩子：用户的钩子可能跑
-		// lint 或测试，那会让提交失败并掩盖真正的问题
-		// （钩子的失败原因和节点的产出混在一起，无法区分）。
-		// 验证是闸门的职责，不是提交的。
+		// --no-verify skips pre-commit hooks: user hooks may run lint or tests,
+		// which would fail the commit and mask the real problem (hook failure
+		// reasons get mixed with the node's output and cannot be told apart).
+		// Verification is the gate's job, not the commit's.
 		return CommitResult{}, fmt.Errorf("提交: git commit: %w", err)
 	}
 
@@ -75,7 +80,7 @@ func CommitWorkspace(ws *Workspace, nodeName string) (CommitResult, error) {
 		return CommitResult{}, fmt.Errorf("提交: 取 SHA: %w", err)
 	}
 
-	// 数一下这次提交改了几个文件，用于运行记录。
+	// Count how many files this commit changed, for the run record.
 	files, _ := gitIn(ws.Dir, "show", "--stat", "--oneline", "HEAD")
 
 	return CommitResult{
@@ -85,10 +90,10 @@ func CommitWorkspace(ws *Workspace, nodeName string) (CommitResult, error) {
 	}, nil
 }
 
-// countChangedFiles 从 `git show --stat` 的输出里数文件数。
+// countChangedFiles counts files from the output of `git show --stat`.
 //
-// 取最后一行「N files changed」里的 N。取不到就返回 0 ——
-// 这只是运行记录里的一个数字，不值得为它报错。
+// Takes N from the final "N files changed" line; returns 0 if unavailable —
+// this is just a number in the run record and not worth failing over.
 func countChangedFiles(stat string) int {
 	lines := strings.Split(strings.TrimSpace(stat), "\n")
 	if len(lines) == 0 {
@@ -102,72 +107,80 @@ func countChangedFiles(stat string) int {
 	return 0
 }
 
-// gitIn 在目录里跑一条 git 命令，返回合并后的输出。
+// gitIn runs a git command in a directory and returns the combined output.
 func gitIn(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
+	// Do not pop up a console window. Anser is a GUI app with no console to
+	// inherit, so Windows would allocate and show a new one for git.exe.
+	hideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 
 /* ------------------------------------------------------------------ */
-/* 合并                                                                */
+/* Merge                                                               */
 /* ------------------------------------------------------------------ */
 
-// MergeOptions 是合并的可选行为。
+// MergeOptions holds optional merge behavior.
 type MergeOptions struct {
-	// Resolver 用来解决冲突。nil 表示不试，直接报 needs_review。
+	// Resolver resolves conflicts. nil means do not try and report
+	// needs_review directly.
 	Resolver ConflictResolver
-	// Verify 是解决后要跑的检查。空表示不检查。
+	// Verify is the check to run after resolution. Empty means no check.
 	Verify []string
 }
 
-// ConflictResolver 是解冲突的执行者。
+// ConflictResolver resolves merge conflicts.
 //
-// 抽成接口而不是直接依赖 Adapter：解冲突和「跑一个节点」是两件事
-// （前者在合并工作区里、没有产物契约、有额外的存活检查），
-// 而且测试需要一个不启动真实进程的假实现。
+// Extracted as an interface rather than depending on Adapter directly:
+// resolving conflicts and "running a node" are two different things (the
+// former happens in the merge workspace, has no artifact contract, and has
+// extra survival checks), and tests need a fake that spawns no real process.
 type ConflictResolver interface {
-	// Resolve 在 dir 里解决 conflicts 这些文件的冲突。
-	// 返回 agent 的说明文字，出错时返回 error。
+	// Resolve resolves conflicts among these files in dir. Returns the agent's
+	// explanatory text, or an error on failure.
 	Resolve(dir string, conflicts []string, prompt string) (string, error)
 }
 
-// MergeOutcome 是一次合并的结局。
+// MergeOutcome is the result of a merge.
 type MergeOutcome struct {
-	// Status 是 done / needs_review / failed 之一。
+	// Status is one of done / needs_review / failed.
 	//
-	// needs_review 是这里最重要的一个：它表示「合并遇到了需要人
-	// 判断的情况」，通常是冲突。这不是失败 —— 代码本身可能是对的，
-	// 只是两条改动碰到了同一处。把它标成 failed 会让人以为节点坏了，
-	// 而实际上要做的只是选一边。
+	// needs_review is the most important one: it means "the merge hit a
+	// situation that needs human judgment", usually a conflict. This is not a
+	// failure — the code itself may be correct, the two changes just touched the
+	// same place. Marking it failed would make it look like the node is broken,
+	// when all that is needed is to pick a side.
 	Status string
-	// Merged 是成功合进来的分支。
+	// Merged lists the branches merged successfully.
 	Merged []string
-	// Conflicts 是冲突的文件（相对路径）。
+	// Conflicts lists conflicting files (relative paths).
 	Conflicts []string
-	// Resolved 表示冲突是 agent 解决的（不是人工）。
+	// Resolved indicates the conflict was resolved by an agent (not a human).
 	Resolved bool
-	// ResolveNote 是 agent 对解决方式的说明。
+	// ResolveNote is the agent's explanation of its resolution.
 	ResolveNote string
-	// Warnings 是「解开了但可疑」的地方。
+	// Warnings lists "resolved but suspicious" spots.
 	Warnings []string
-	// Message 是给人看的一句话。
+	// Message is a human-readable one-liner.
 	Message string
 }
 
-// MergeBranches 把若干节点分支合并进一个目标分支。
+// MergeBranches merges several node branches into a target branch.
 //
-// **必须在独立的 worktree 里做。** 这是踩过的坑：最初用
-// `git checkout -B` 在主仓库里创建目标分支，结果把用户的工作区
-// 切走了 —— 合并出来的文件直接出现在用户的目录里，而那时
-// 他还没点「接受」。这等于替他做了决定，而且没有回退点。
+// **Must be done in a separate worktree.** This was a hard-learned lesson:
+// originally `git checkout -B` created the target branch in the main repo,
+// which switched away the user's working tree — merged files appeared directly
+// in the user's directory before they clicked Accept. That made the decision for
+// them, with no way back.
 //
-// 现在的做法：建一个临时 worktree，在里面 checkout + merge，
-// 完成后只留下目标分支，worktree 删掉。用户的工作区一动不动。
+// Current approach: create a temp worktree, checkout + merge inside it, then keep
+// only the target branch and delete the worktree. The user's workspace stays
+// untouched.
 //
-// 合并顺序按传入顺序，遇到冲突立即停下 —— 继续合后面的分支会
-// 让冲突状态变得更难读。
+// Branches merge in the given order and stop immediately on conflict — merging
+// later branches would make the conflict state harder to read.
 func MergeBranches(repoRoot, runID string, branches []string, opts MergeOptions) (MergeOutcome, error) {
 	if len(branches) == 0 {
 		return MergeOutcome{Status: "done", Message: "没有需要合并的分支"}, nil
@@ -176,10 +189,11 @@ func MergeBranches(repoRoot, runID string, branches []string, opts MergeOptions)
 	target := "anser/" + runID + "/merged"
 	mergeDir := filepath.Join(repoRoot, ".anser", "runs", runID, "merge")
 
-	// 清掉可能残留的合并工作区（重跑同一次运行）。
+	// Clean up any leftover merge workspace (from rerunning the same run).
 	if _, err := os.Stat(mergeDir); err == nil {
 		rm := exec.Command("git", "worktree", "remove", "--force", mergeDir)
 		rm.Dir = repoRoot
+		hideWindow(rm)
 		if _, rmErr := rm.CombinedOutput(); rmErr != nil {
 			if err := os.RemoveAll(mergeDir); err != nil {
 				return MergeOutcome{}, fmt.Errorf("合并: 清理旧合并目录: %w", err)
@@ -188,44 +202,48 @@ func MergeBranches(repoRoot, runID string, branches []string, opts MergeOptions)
 	}
 	prune := exec.Command("git", "worktree", "prune")
 	prune.Dir = repoRoot
+	hideWindow(prune)
 	_ = prune.Run()
 
 	if err := os.MkdirAll(filepath.Dir(mergeDir), 0o755); err != nil {
 		return MergeOutcome{}, fmt.Errorf("合并: %w", err)
 	}
 
-	// --detach 而不是 -b：我们要的是一个临时工作目录，
-	// 不是一条新分支。分支在下面显式创建。
+	// --detach rather than -b: we want a temporary working directory, not a new
+	// branch. The branch is created explicitly below.
 	add := exec.Command("git", "worktree", "add", "--detach", mergeDir, "HEAD")
 	add.Dir = repoRoot
+	hideWindow(add)
 	if out, err := add.CombinedOutput(); err != nil {
 		return MergeOutcome{}, fmt.Errorf("合并: 创建合并工作区: %s: %w",
 			strings.TrimSpace(string(out)), err)
 	}
-	// 无论如何都要清掉这个临时目录：它只是合并的舞台，
-	// 留着会让 .anser 里堆一堆过期 checkout。
+	// Always clean up this temp directory: it is only the merge stage, and
+	// leaving it behind piles up stale checkouts in .anser.
 	defer func() {
 		rm := exec.Command("git", "worktree", "remove", "--force", mergeDir)
 		rm.Dir = repoRoot
+		hideWindow(rm)
 		_ = rm.Run()
 	}()
 
-	// 在临时工作区里建目标分支。
+	// Create the target branch in the temp workspace.
 	if _, err := gitIn(mergeDir, "checkout", "-B", target, "HEAD"); err != nil {
 		return MergeOutcome{}, fmt.Errorf("合并: 创建目标分支: %w", err)
 	}
 
 	out := MergeOutcome{Status: "done"}
 	for _, br := range branches {
-		// --no-ff 保留「这是一次合并」的形状：让历史里能看出
-		// 哪个节点的改动是从哪条分支来的。fast-forward 会把它
-		// 抹平成线性历史，事后无法区分。
+		// --no-ff preserves the shape of "this is a merge": history shows which
+		// branch each node's changes came from. fast-forward would flatten it
+		// into linear history and lose that distinction.
 		if _, err := gitIn(mergeDir, "merge", "--no-ff", "--no-edit", "-m",
 			"anser: 合并 "+br, br); err != nil {
-			// 合并失败先看是不是冲突，再决定状态。
+			// On merge failure, first check whether it is a conflict, then
+			// decide the status.
 			conflicts := conflictFiles(mergeDir)
 			if len(conflicts) == 0 {
-				// 不是冲突的失败（比如分支不存在）：这是真错误。
+				// A non-conflict failure (such as missing branch) is a real error.
 				return MergeOutcome{
 					Status:  "failed",
 					Merged:  out.Merged,
@@ -233,28 +251,33 @@ func MergeBranches(repoRoot, runID string, branches []string, opts MergeOptions)
 				}, nil
 			}
 
-			// 有冲突：先让 agent 试一次。
+			// Conflict: let an agent try once first.
 			//
-			// 为什么值得试：多数冲突是机械的（两边改了相邻的行、
-			// 都加了一个 import），让人来做是在浪费他的时间。
+			// Why try: most conflicts are mechanical (both sides changed
+			// adjacent lines, both added an import), so making a human do it
+			// wastes their time.
 			//
-			// 但 agent 的解决必须被检查 —— 见 CheckResolution 的注释。
+			// But the agent's resolution must be checked — see CheckResolution's
+			// comments.
 			if opts.Resolver != nil {
 				res := resolveConflict(mergeDir, conflicts, opts)
 				if res.Resolved {
-					// 解决成功：把结果 stage + 提交，继续合后面的分支。
+					// Resolution succeeded: stage + commit the result, then keep
+					// merging later branches.
 					//
-					// 必须先 `git add`：在冲突状态下，git 不会自动把
-					// 工作区的改动收进 index —— 它认为冲突还没被
-					// 「解决」。不 add 直接 commit 会以 exit 128 失败
-					// （nothing to commit 或 unmerged paths）。
+					// `git add` is required: in a conflicted state git does not
+					// automatically stage working-tree changes into the index —
+					// it still considers the conflict unresolved. Committing
+					// without add fails with exit 128 (nothing to commit or
+					// unmerged paths).
 					//
-					// **只 add 冲突文件，不用 -A。** 这是踩过的坑：
-					// 合并工作区本身位于 `.anser/runs/<id>/merge`，
-					// 而 `.anser` 通常不在 .gitignore 里 —— `add -A`
-					// 会把这个目录连同它自己一起加进 index，于是
-					// commit 失败。只加冲突文件既避开了这个问题，
-					// 也保证了 agent 顺手改的其他文件不会被悄悄提交。
+					// **Only add the conflicted files, not -A.** This was a
+					// hard-learned lesson: the merge workspace itself lives under
+					// `.anser/runs/<id>/merge`, and `.anser` is usually not in
+					// .gitignore — `add -A` would add this directory along with
+					// itself into the index, failing the commit. Adding only the
+					// conflicted files avoids that and also ensures other files
+					// the agent touched are not silently committed.
 					addArgs := append([]string{"add", "--"}, conflicts...)
 					if _, aerr := gitIn(mergeDir, addArgs...); aerr != nil {
 						return MergeOutcome{
@@ -283,11 +306,13 @@ func MergeBranches(repoRoot, runID string, branches []string, opts MergeOptions)
 					continue
 				}
 
-				// 解决不可信：退回人工，但把原因带上。
+				// Resolution is untrustworthy: fall back to a human, carrying the
+				// reason along.
 				//
-				// 不 abort：让 worktree 保持原样没意义（它会被 defer 删掉），
-				// 但要把 agent 为什么不行的原因说清楚，否则用户会以为
-				// 「agent 没能处理」，而实际可能是「它删掉了半个实现」。
+				// Do not abort: keeping the worktree as-is is pointless (defer
+				// deletes it), but explain why the agent's attempt failed;
+				// otherwise the user thinks "the agent couldn't handle it" when
+				// in reality "it deleted half the implementation".
 				return MergeOutcome{
 					Status:      "needs_review",
 					Merged:      out.Merged,
@@ -298,7 +323,7 @@ func MergeBranches(repoRoot, runID string, branches []string, opts MergeOptions)
 				}, nil
 			}
 
-			// 没配 resolver：直接交给人。
+			// No resolver configured: hand over to a human directly.
 			return MergeOutcome{
 				Status:    "needs_review",
 				Merged:    out.Merged,
@@ -314,11 +339,13 @@ func MergeBranches(repoRoot, runID string, branches []string, opts MergeOptions)
 	return out, nil
 }
 
-// resolveConflict 让 agent 试解一次冲突，并检查结果是否可信。
+// resolveConflict lets an agent try to resolve a conflict once and checks
+// whether the result is trustworthy.
 //
-// 顺序很重要：**先抓两侧原始内容，再让 agent 动手**。解决之后
-// git 的 stage 2/3 就没了，那时再想对比「原来两边是什么」已经
-// 不可能 —— 而存活检查正是靠这个对比来发现「整侧被删掉」。
+// Order matters: **capture the original content of both sides before the agent
+// touches anything**. After resolution git's stage 2/3 are gone, and comparing
+// "what both sides originally were" is no longer possible — yet the survival
+// check relies on exactly that comparison to detect "a whole side was deleted".
 func resolveConflict(mergeDir string, conflicts []string, opts MergeOptions) ResolveOutcome {
 	out := ResolveOutcome{Attempted: true, Files: conflicts}
 
@@ -336,15 +363,17 @@ func resolveConflict(mergeDir string, conflicts []string, opts MergeOptions) Res
 		out.Reason = "agent 执行失败: " + err.Error()
 		return out
 	}
-	// 先记下 agent 的说法，再跑检查。
+	// Record the agent's explanation first, then run checks.
 	//
-	// 顺序重要：检查失败时 Reason 会被覆盖成失败原因，但 agent
-	// 想做什么仍然值得让用户看到 —— 「它打算删掉 betaFeature」
-	// 和「它删掉了 betaFeature 所以被拒」是两条互补的信息。
+	// Order matters: when a check fails, Reason is overwritten with the failure
+	// reason, but what the agent intended is still worth showing the user —
+	// "it planned to delete betaFeature" and "it deleted betaFeature so it was
+	// rejected" are two complementary pieces of information.
 	out.Note = strings.TrimSpace(note)
 	out.Reason = out.Note
 
-	// 闸门一 + 二：没有残留标记，且两侧内容都还活着。
+	// Gates one + two: no leftover conflict markers, and both sides' content is
+	// still present.
 	warnings, err := CheckResolution(mergeDir, sides)
 	if err != nil {
 		out.Reason = err.Error()
@@ -352,11 +381,12 @@ func resolveConflict(mergeDir string, conflicts []string, opts MergeOptions) Res
 	}
 	out.Warnings = warnings
 
-	// 闸门三：验证命令必须通过。
+	// Gate three: verification commands must pass.
 	//
-	// 放在存活检查之后：先确认它没删东西，再确认它没写坏。
-	// 反过来的话，一个把两侧都删掉的「解决」可能因为「没有语法
-	// 错误」而通过验证 —— 空文件是能编译的（在某些语言里）。
+	// Placed after the survival check: first confirm nothing was deleted, then
+	// confirm nothing was broken. In reverse, a "resolution" that deleted both
+	// sides might pass verification for having "no syntax errors" — an empty
+	// file compiles (in some languages).
 	if len(opts.Verify) > 0 {
 		res := RunVerify(context.Background(), mergeDir, Verify{Commands: opts.Verify})
 		if !res.Passed && !res.Skipped {
@@ -369,13 +399,15 @@ func resolveConflict(mergeDir string, conflicts []string, opts MergeOptions) Res
 	return out
 }
 
-// conflictSides 抓取冲突文件的两侧原始内容。
+// conflictSides captures the original content of both sides of conflicted
+// files.
 //
-// 必须在 agent 动手之前抓：解决之后 git 的 stage 2/3 就没了，
-// 那时再想对比「原来两边是什么」已经不可能。
+// Must be captured before the agent acts: after resolution git's stage 2/3
+// are gone, and comparing "what both sides originally were" is no longer
+// possible.
 //
-// stage 2 = ours（当前分支），stage 3 = theirs（被合进来的分支）。
-// 用 `git show :2:<path>` / `:3:<path>` 取。
+// stage 2 = ours (current branch), stage 3 = theirs (the merged-in branch).
+// Fetched with `git show :2:<path>` / `:3:<path>`.
 func conflictSides(mergeDir string, files []string) map[string][2]string {
 	out := make(map[string][2]string, len(files))
 	for _, rel := range files {
@@ -392,10 +424,11 @@ func conflictSides(mergeDir string, files []string) map[string][2]string {
 	return out
 }
 
-// conflictFiles 返回当前合并冲突的文件列表。
+// conflictFiles returns the list of currently conflicted files in the merge.
 //
-// `git diff --name-only --diff-filter=U` 只列「未合并」的路径，
-// 正是冲突文件。用 ls-files -u 也可以，但 diff 的输出更直接。
+// `git diff --name-only --diff-filter=U` lists only "unmerged" paths, exactly
+// the conflicted files. ls-files -u would also work, but diff's output is more
+// direct.
 func conflictFiles(mergeDir string) []string {
 	out, err := gitIn(mergeDir, "diff", "--name-only", "--diff-filter=U")
 	if err != nil {

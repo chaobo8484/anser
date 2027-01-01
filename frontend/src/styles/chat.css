@@ -1,12 +1,12 @@
-/* ---------------- 对话视图 ----------------
+/* ---------------- Chat view ----------------
 
-   骨架来自 assistant-ui 的 primitives，样式全部在这里定义。
-   primitives 只提供行为和状态，不附带任何 CSS，所以这一层可以
-   完全按应用的视觉语言来写，不会引入 Tailwind 或 shadcn 的观感。
+   The skeleton comes from assistant-ui primitives; all styling is defined here.
+   The primitives provide only behavior and state with no CSS attached, so this layer can be
+   written entirely in the app's visual language without introducing Tailwind or shadcn looks.
 
-   尺寸一律乘 --ui-scale，和外壳其他部分一起缩放。
-   注意这一层不挂在 .usr-crew 下 —— 对话是外壳的一部分，不是 crew 组件，
-   所以它跟着界面字号缩放是合理的。 */
+   All sizes are multiplied by --ui-scale, scaling together with the rest of the shell.
+   Note this layer is not under .usr-crew — chat is part of the shell, not a crew component,
+   so scaling with the UI font size is appropriate. */
 
 .chat {
   flex: 1;
@@ -16,7 +16,7 @@
   background: var(--bg);
 }
 
-/* Root 只做布局容器，滚动交给 Viewport */
+/* Root is only a layout container; scrolling is delegated to Viewport */
 .chat__thread {
   flex: 1;
   min-height: 0;
@@ -24,13 +24,13 @@
   flex-direction: column;
 }
 
-/* 消息区：唯一滚动容器。
-   Viewport 自己管理滚动位置（新消息到达时跟随到底部，
-   用户往上翻时暂停跟随），所以这里不要设 scroll-behavior。
+/* Message area: the only scroll container.
+   Viewport manages scroll position itself (tracks to bottom when new messages arrive,
+   pauses following when the user scrolls up), so don't set scroll-behavior here.
 
-   justify-content: flex-end 让内容少时贴底生长 ——
-   聊天界面的惯例是「最新的话在最下方」，
-   从顶部开始排会让一两条消息浮在屏幕上半部，读起来很怪。 */
+   justify-content: flex-end makes content grow from the bottom when sparse —
+   the chat convention is "latest at the bottom";
+   starting from the top would leave one or two messages floating in the upper half, reading oddly. */
 .chat__viewport {
   flex: 1;
   min-height: 0;
@@ -43,15 +43,15 @@
     calc(8px * var(--ui-scale));
 }
 
-/* 内容限宽并居中：一行消息横跨两千像素会难以阅读。
-   960px 与设置页保持一致，两个视图的版心相同。 */
+/* Content is width-limited and centered: a message line spanning two thousand pixels is hard to read.
+   960px matches the settings page, so both views share the same measure. */
 .chat__viewport > * {
   width: 100%;
   max-width: calc(960px * var(--ui-scale));
   margin-inline: auto;
 }
 
-/* 空态：垂直居中，不要顶在顶部 —— 那时页面上只有这一块内容 */
+/* Empty state: vertically centered, not pinned to the top — at that point it's the only content on the page */
 .chat__empty {
   flex: 1;
   display: flex;
@@ -76,8 +76,8 @@
   color: var(--muted);
 }
 
-/* 一行消息。左右对齐表达角色，和绝大多数聊天界面一致：
-   自己的话靠右，对方的话靠左。 */
+/* One message row. Left/right alignment expresses role, consistent with most chat UIs:
+   own messages on the right, other party on the left. */
 .chat__row {
   display: flex;
 }
@@ -90,10 +90,9 @@
   justify-content: flex-start;
 }
 
-/* 气泡：最大宽度收在 78%，避免长段落撑满整行难以回读。
-   width: fit-content 是关键 —— 不给的话 flex 子项会被
-   align-items 的默认 stretch 拉满到 max-width，短句「你好」
-   也会变成一个宽 78% 的色块。 */
+/* Bubble: max width capped at 78%, so long paragraphs don't fill the whole row and become hard to re-read.
+   width: fit-content is key — without it flex children stretch to max-width via align-items' default
+   stretch, and a short "hi" would become a 78%-wide color block. */
 .chat__bubble {
   width: fit-content;
   max-width: 78%;
@@ -101,21 +100,21 @@
   border-radius: calc(12px * var(--ui-scale));
   font-size: calc(13.5px * var(--ui-scale));
   line-height: 1.6;
-  /* 消息里会有换行，必须保留 */
+  /* Messages can contain line breaks; must preserve them */
   white-space: pre-wrap;
-  /* 长单词 / URL 不撑破气泡 */
+  /* Long words / URLs don't break the bubble */
   overflow-wrap: anywhere;
 }
 
-/* 用户气泡：实心强调色。文字用白色，深浅两个主题下都够对比度 */
+/* User bubble: solid accent color. White text has enough contrast in both light and dark themes */
 .chat__bubble--user {
   background: var(--accent);
   color: #ffffff;
-  /* 右下角收窄，指向发送者 */
+  /* Bottom-right corner tightened, pointing to the sender */
   border-bottom-right-radius: calc(4px * var(--ui-scale));
 }
 
-/* 助手气泡：卡片底 + 细描边，和设置页的卡片同一套表面语言 */
+/* Assistant bubble: card background + hairline border, same surface language as the settings cards */
 .chat__bubble--assistant {
   background: var(--panel);
   color: var(--text);
@@ -124,11 +123,11 @@
 }
 
 .chat__text {
-  /* span 在气泡里要能正常换行 */
+  /* span inside a bubble must wrap normally */
   white-space: pre-wrap;
 }
 
-/* 错误：在气泡内另起一行，用危险色，不与正文混在一起 */
+/* Error: on its own line inside the bubble, in danger color, not mixed with body text */
 .chat__error {
   margin: calc(6px * var(--ui-scale)) 0 0;
   padding-top: calc(6px * var(--ui-scale));
@@ -137,14 +136,14 @@
   font-size: calc(12.5px * var(--ui-scale));
 }
 
-/* 输入区：固定在底部，与消息区上下两段。
-   不用 sticky —— 它不是滚动容器的一部分，而是独立的一段，
-   这样消息只会从它上方滚过，不会钻到它下面。 */
+/* Input area: fixed at bottom, separate from the message area.
+   Not sticky — it's not part of the scroll container but a separate segment,
+   so messages scroll past above it and never slide underneath. */
 .chat__footer {
   flex: none;
   padding: calc(10px * var(--ui-scale)) calc(28px * var(--ui-scale))
     calc(16px * var(--ui-scale));
-  /* 一条极细的分隔，让输入区和滚动内容有明确的边界 */
+  /* A very thin divider giving a clear boundary between input area and scrolling content */
   border-top: 0.5px solid var(--line-2);
   background: var(--bg);
 }
@@ -154,8 +153,8 @@
   margin-inline: auto;
 }
 
-/* 输入框外壳：卡片底 + 细描边，聚焦时换成强调色描边。
-   里面是 textarea + 按钮，横向排列。 */
+/* Input shell: card background + hairline border; focus switches to an accent border.
+   Inside is a textarea + buttons in a horizontal row. */
 .chat__composer {
   display: flex;
   align-items: flex-end;
@@ -168,16 +167,16 @@
   transition: box-shadow 0.14s ease;
 }
 
-/* 焦点在输入框上时整块外壳提亮。
-   :focus-within 而不是给 textarea 单独画 outline ——
-   用户感知的是「整个输入框被激活了」，不是「那个看不见的 textarea 有焦点」。 */
+/* When focus is in the input, the whole shell brightens.
+   :focus-within rather than drawing outline on the textarea alone —
+   what the user perceives is "the whole input box is activated", not "that invisible textarea has focus". */
 .chat__composer:focus-within {
   box-shadow: inset 0 0 0 1px var(--accent), var(--shadow-sel);
 }
 
-/* textarea：无边框、透明底，随内容长高。
-   高度由 assistant-ui 的 Input 自动调整（它内部用 react-textarea-autosize），
-   这里只约束上下限。 */
+/* textarea: no border, transparent background, grows with content.
+   Height is auto-adjusted by assistant-ui's Input (internally react-textarea-autosize),
+   here we only constrain min/max. */
 .chat__input {
   flex: 1;
   min-height: calc(24px * var(--ui-scale));
@@ -197,8 +196,8 @@
   color: var(--muted);
 }
 
-/* 发送 / 停止按钮：圆形，强调色实心。
-   两个状态共用一套几何，切换时位置不跳。 */
+/* Send / stop button: round, solid accent color.
+   Both states share one geometry so position doesn't jump when switching. */
 .chat__send {
   flex: none;
   display: flex;
@@ -223,14 +222,14 @@
   transform: scale(0.94);
 }
 
-/* 输入为空时按钮不可用。降透明度而不是隐藏 ——
-   隐藏会让整块输入区的高度和布局跳一下。 */
+/* Button is disabled when input is empty. Reduce opacity instead of hiding —
+   hiding would make the whole input area's height and layout jump. */
 .chat__send:disabled {
   opacity: 0.32;
 }
 
-/* 停止态：换成中性底，与「发送」区分开。
-   运行中点「发送」没有任何效果，按钮必须看起来是另一件事。 */
+/* Stop state: neutral background to distinguish from "send".
+   Clicking "send" while running has no effect; the button must look like a different action. */
 .chat__send--stop {
   background: var(--pill);
   color: var(--text);

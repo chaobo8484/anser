@@ -1,0 +1,40 @@
+name: Feature request
+description: Suggest an improvement for Anser
+title: '[Feature]: '
+type: Feature
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for new features or workflow improvements.
+
+        Please write your issue in English or 中文.
+        请尽量用中文或英文描述需求。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: What are you trying to do, and what is missing today?
+      placeholder: It is hard to switch between the same few canvases throughout the day.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the change you want to see.
+      placeholder: Add a canvas switcher in the sidebar.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or additional context
+      description: What you do today instead, plus workarounds, mockups, or anything else that helps.
+    validations:
+      required: false

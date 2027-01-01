@@ -7,26 +7,26 @@ import type { UiCopy } from './ui-copy'
 import { usePresence } from './use-presence'
 
 /**
- * 侧边栏外壳，参照 yetone/magpie 的 .sidebar。
+ * Sidebar shell.
  *
- * 结构与 Magpie 一致：
- *   .side-top      标题栏左端（可拖动窗口）
- *   .side-scroll   分组 + 页面按钮（NavList variant="side"）
- *   .side-foot     底部的网关状态
- *   .side-edge     右边缘，可拖动改宽度
+ * Structure:
+ *   .side-top      left end of title bar (window drag region)
+ *   .side-scroll   groups + page buttons (NavList variant="side")
+ *   .side-foot     gateway status at the bottom
+ *   .side-edge     right edge, drag to resize width
  *
- * 侧边栏收起时，导航由 TitleBar 以 variant="top" 渲染成横向标签，
- * 与 Magpie 把同一个 #nav 在侧边栏和标题栏之间搬移的做法一致。
+ * When the sidebar is collapsed, navigation is rendered by TitleBar as horizontal tabs with variant="top",
+ * moving the same navigation between sidebar and title bar.
  *
- * 关键数值取自 Magpie 的 app.css：
- *   - 宽度 212px（窄窗口 184px），可拖到 168–320px
- *   - 行高 30px、圆角 7px、间距 1px、内边距 0 8px
- *   - 分组标题 11px、字距 .04em
+ * Key values:
+ *   - width 212px (184px in narrow windows), draggable 168–320px
+ *   - row height 30px, radius 7px, gap 1px, padding 0 8px
+ *   - group title 11px, letter-spacing .04em
  */
 
 const WIDTH_KEY = 'anser.sidebar.width'
 const COLLAPSE_KEY = 'anser.sidebar.collapsed'
-// 改名前的键（wg = Wild Goose）。只用于迁移，读到就搬到新键再删掉。
+// Key before the rename (wg = Wild Goose). Used only for migration: if read, move it to the new key then delete.
 const LEGACY_WIDTH_KEY = 'wg.sidebar.width'
 const LEGACY_COLLAPSE_KEY = 'wg.sidebar.collapsed'
 const MIN_WIDTH = 180
@@ -34,9 +34,9 @@ const MAX_WIDTH = 340
 const DEFAULT_WIDTH = 224
 
 /**
- * 把改名前的存储值搬到新键。
- * 不迁移的话，用户已经调好的侧边栏宽度和展开状态会凭空丢失。
- * 只在首次读到新键为空时执行，之后就是一次普通读取。
+ * Move storage values from before the rename to the new keys.
+ * Without migration, the user's adjusted sidebar width and expanded state would be lost.
+ * Runs only when the new key is empty on first read; afterwards it is a normal read.
  */
 function migrateLegacyKeys() {
   try {
@@ -51,7 +51,7 @@ function migrateLegacyKeys() {
       }
     }
   } catch {
-    // 存储不可用时忽略，不影响功能
+    // Ignore when storage is unavailable; does not affect functionality
   }
 }
 
@@ -62,12 +62,12 @@ interface SidebarProps {
   onSelect: (id: SectionId) => void
   collapsed: boolean
   onToggleCollapse: () => void
-  /** 界面文案，随语言切换 */
+  /** UI copy, switches with language */
   copy: UiCopy
-  /** 当前选中的设置分类。仅当 active === 'settings' 时有意义。 */
+  /** Currently selected settings category. Meaningful only when active === 'settings'. */
   settingsCategory: SettingsCategory
   onSelectSettingsCategory: (id: SettingsCategory) => void
-  /** 设置子项是否展开。与 active 分开，才能支持「再点一次收起」。 */
+  /** Whether settings sub-items are expanded. Separate from active so clicking again to collapse works. */
   settingsOpen: boolean
   onToggleSettings: () => void
 }
@@ -88,40 +88,58 @@ export default function Sidebar({
   const scrollRef = useRef<HTMLDivElement>(null)
   const { settings } = navItems(copy.nav)
 
-  // 设置分类的展开 / 收起。收起时要等退场动画播完再卸载，
-  // 否则「展开有过渡、收起瞬间消失」，两边的节奏对不上。
-  // 160 与 CSS 里 side-sub-out 的时长一致。
+  // Settings category expand / collapse. On collapse, wait for the exit animation to finish before unmounting,
+  // otherwise "expand has a transition, collapse disappears instantly" and the timing does not match.
+  // 160 matches side-sub-out duration in CSS.
   const settingsSub = usePresence(settingsOpen, 160)
 
-  // 宽度持久化：拖动结束后写一次，避免每帧都碰 localStorage
+  // Width persistence: write once after drag ends, avoiding touching localStorage every frame
   useEffect(() => {
     if (dragging) return
     try {
       localStorage.setItem(WIDTH_KEY, String(width))
     } catch {
-      // 存储不可用时忽略
+      // Ignore when storage is unavailable
     }
   }, [width, dragging])
 
-  // 右边缘拖动改宽度，与 Magpie 的 sideDrag 一致：
-  // 拖动期间给 body 加类，把光标固定成 col-resize 并禁掉选中
+  // Drag the right edge to resize width:
+  // add a class to body during drag to lock cursor to col-resize and disable selection.
+  // Pointer moves are coalesced to one state update per animation frame.
   useEffect(() => {
     if (!dragging) return
     document.body.classList.add('side-drag')
-    const onMove = (e: PointerEvent) => {
-      setWidth(clamp(e.clientX))
+    let frame = 0
+    let nextWidth = width
+    const flush = () => {
+      frame = 0
+      setWidth(nextWidth)
     }
-    const onUp = () => setDragging(false)
+    const onMove = (e: PointerEvent) => {
+      nextWidth = clamp(e.clientX)
+      if (!frame) frame = window.requestAnimationFrame(flush)
+    }
+    const onUp = () => {
+      if (frame) {
+        window.cancelAnimationFrame(frame)
+        frame = 0
+      }
+      setWidth(nextWidth)
+      setDragging(false)
+    }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
     return () => {
       document.body.classList.remove('side-drag')
+      if (frame) window.cancelAnimationFrame(frame)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
     }
   }, [dragging])
 
-  // 滚动区上下溢出时淡出边缘，避免被裁的行看起来像压在分隔线上
+  // Fade edges when the scroll area overflows vertically, so clipped rows do not look pressed onto the divider
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
@@ -140,10 +158,10 @@ export default function Sidebar({
     }
   }, [])
 
-  // 折叠时宽度收到 0，把整个面板让给内容区。
-  // 宽度乘 --ui-scale：字号放大后侧边栏也要跟着变宽，
-  // 否则「Wild Goose」这类长文本会被省略号截断。
-  // 用 calc 而不是在 JS 里算具体像素，是为了让 CSS 变量一处生效。
+  // When collapsed, width shrinks to 0, giving the whole panel to the content area.
+  // Width is multiplied by --ui-scale: when font size grows, the sidebar must widen too,
+  // otherwise long text like "Wild Goose" gets truncated with an ellipsis.
+  // Use calc instead of computing pixels in JS so the CSS variable takes effect in one place.
   const style = collapsed ? undefined : { width: `calc(${width}px * var(--ui-scale))` }
 
   return (
@@ -158,9 +176,9 @@ export default function Sidebar({
         <button
           type="button"
           className="side-toggle"
-          /* 侧边栏里不挂 title：图标按钮的语义已经由 aria-label 说明，
-             悬停再弹一个系统气泡会盖住相邻内容，而且它指向的「收起侧边栏」
-             动作在点击后立刻就能看到结果，不需要预告。 */
+          /* No title in the sidebar: the icon button's meaning is already given by aria-label,
+             and a system tooltip on hover would cover adjacent content; the "collapse sidebar"
+             action it points to has an immediately visible result on click, no preview needed. */
           aria-label={copy.collapseSidebar}
           onClick={onToggleCollapse}
         >
@@ -169,8 +187,8 @@ export default function Sidebar({
       </div>
 
       <div className="side-scroll" ref={scrollRef}>
-        {/* 收起时卸载导航：View Transition 的 view-transition-name
-            在文档内必须唯一，而收起后 TitleBar 里会渲染同名的一份。 */}
+        {/* Unmount navigation when collapsed: View Transition's view-transition-name
+            must be unique within the document, and TitleBar renders another copy with the same name when collapsed. */}
         {!collapsed && (
           <NavList
             variant="side"
@@ -183,9 +201,9 @@ export default function Sidebar({
       </div>
 
       <div className="side-foot">
-        {/* 设置固定在底部。它同时是一个可展开的父项：
-            展开后在它上方列出各分类，与 Magpie 一致。
-            列表放在按钮之前，视觉上就从底部往上长，不会把设置项自己推走。 */}
+        {/* Settings is fixed at the bottom. It is also an expandable parent:
+            when expanded, categories are listed above it.
+            The list comes before the button, so visually it grows upward from the bottom without pushing the settings item itself away. */}
         {!collapsed && (
           <>
             {settingsSub.mounted && (
@@ -237,13 +255,15 @@ export default function Sidebar({
   )
 }
 
-/** 折叠状态持久化，重启应用后保持上次的选择。 */
+/** Persist collapsed state, keeping the last choice after restart. */
 export function useSidebarCollapsed(): [boolean, () => void] {
   const [collapsed, setCollapsed] = useState(() => {
     try {
-      return localStorage.getItem(COLLAPSE_KEY) === '1'
+      const stored = localStorage.getItem(COLLAPSE_KEY)
+      // Default to the compact top-tab layout (.seg) on first launch.
+      return stored === null ? true : stored === '1'
     } catch {
-      return false
+      return true
     }
   })
 
@@ -251,7 +271,7 @@ export function useSidebarCollapsed(): [boolean, () => void] {
     try {
       localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0')
     } catch {
-      // 隐私模式或存储不可用时忽略，不影响功能
+      // Ignore in private mode or when storage is unavailable; does not affect functionality
     }
   }, [collapsed])
 

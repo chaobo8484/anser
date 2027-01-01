@@ -1,0 +1,6 @@
+# Every change requires the repository maintainer's review.
+* @chaobo8484
+
+# Governance, CI, and release configuration.
+/.github/ @chaobo8484
+/build/ @chaobo8484

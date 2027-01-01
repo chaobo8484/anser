@@ -6,24 +6,25 @@ import (
 	"strings"
 )
 
-// AdapterResolver 用 coding agent 来解决冲突。
+// AdapterResolver uses a coding agent to resolve conflicts.
 //
-// 它复用已有的 Adapter，但用途不同：节点跑的是「按产物契约完成一个
-// 任务」，这里跑的是「在这个工作区里把冲突解开」。没有产物契约、
-// 没有 Needs/Produces —— 只要求它改文件。
+// It reuses the existing Adapter but for a different purpose: nodes run "complete a
+// task per artifact contract", here it runs "resolve conflicts in this workspace".
+// No artifact contract, no Needs/Produces — it only has to modify files.
 //
-// 为什么不复用 NodeRunner：那个状态机是围绕产物收集和验证闸门建的，
-// 而这里的成败判据完全不同（存活检查、冲突标记）。硬套会让两边
-// 都变难读，而共用的部分只有「起进程、收事件流」这一层，那正是
-// Adapter 的职责。
+// Why not reuse NodeRunner: that state machine is built around artifact collection
+// and verification gates, while the success criteria here are completely different
+// (survival check, conflict markers). Forcing it would make both harder to read,
+// and the only shared part is "start process, collect event stream", which is
+// exactly the Adapter's job.
 type AdapterResolver struct {
 	Adapter Adapter
 	Model   string
-	// OnActivity 在 agent 有动作时被调用，用于把状态推给前端。
+	// OnActivity is called when the agent has activity, to push state to the frontend.
 	OnActivity func(string)
 }
 
-// Resolve 在 dir 里跑一次 agent，让它解开 conflicts 的冲突。
+// Resolve runs an agent once in dir and lets it resolve conflicts in conflicts.
 func (r *AdapterResolver) Resolve(dir string, conflicts []string, prompt string) (string, error) {
 	if r == nil || r.Adapter == nil {
 		return "", fmt.Errorf("没有可用的 adapter")
@@ -44,7 +45,7 @@ func (r *AdapterResolver) Resolve(dir string, conflicts []string, prompt string)
 		}, events)
 	}()
 
-	// 收集 agent 的文本输出，最后作为「它说怎么合的」交给用户。
+	// Collect the agent's text output, handed to the user as "how it says it merged".
 	var said strings.Builder
 	for ev := range events {
 		switch ev.Kind {

@@ -1,0 +1,59 @@
+name: Label Issues by OS
+
+on:
+  issues:
+    types:
+      - opened
+      - edited
+      - reopened
+
+permissions:
+  issues: write
+
+jobs:
+  apply-os-label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: ${{ github.workflow }}-issue-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Reconcile OS labels from issue form
+        uses: actions/github-script@v8
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const MANAGED = ["os:windows", "os:macos", "os:linux"];
+            const MAP = new Map([
+              ["windows", "os:windows"],
+              ["macos", "os:macos"],
+              ["linux", "os:linux"],
+              ["other", null],
+            ]);
+            const issueRef = { ...context.repo, issue_number: context.payload.issue.number };
+            const { data: issue } = await github.rest.issues.get(issueRef);
+            const body = typeof issue.body === "string" ? issue.body.replace(/\r\n/g, "\n") : "";
+            const match = /^### Operating system[ \t]*\n(?:[ \t]*\n)*([^\n]+)/m.exec(body);
+            if (!match) return;
+            const value = match[1].trim().toLowerCase();
+            if (value === "" || value === "_no response_") return;
+            if (!MAP.has(value)) {
+              core.warning(`Unrecognized operating system value "${match[1]}"; labels left untouched.`);
+              return;
+            }
+            const desired = MAP.get(value);
+            const current = issue.labels
+              .map((label) => (typeof label === "string" ? label : label.name))
+              .filter((name) => MANAGED.includes(name));
+            const toAdd = desired && !current.includes(desired) ? [desired] : [];
+            const toRemove = current.filter((name) => name !== desired);
+            if (toAdd.length > 0) {
+              await github.rest.issues.addLabels({ ...issueRef, labels: toAdd });
+            }
+            for (const name of toRemove) {
+              try {
+                await github.rest.issues.removeLabel({ ...issueRef, name });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }

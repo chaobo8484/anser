@@ -7,38 +7,38 @@ import (
 	"strings"
 )
 
-// 任务图：拓扑调度与就绪判定。
+// Task graph: topological scheduling and readiness decisions.
 //
-// 这里刻意不引第三方图库。需要的能力只有三样：
-//   1. 环检测（启动前一次性）
-//   2. 找出「所有依赖都已完成」的节点
-//   3. 失败时把下游标记为跳过
+// Deliberately no third-party graph library. Only three capabilities are needed:
+//   1. Cycle detection (one-time before start)
+//   2. Finding nodes whose dependencies are all done
+//   3. Marking downstream nodes as skipped on failure
 //
-// 三样都能在几十行内写完，而一个通用图库会把这三样埋进抽象里。
-// 执行器要读的代码越少，出问题时越容易定位。
+// All three fit in a few dozen lines, while a general graph library would bury them in
+// abstractions. The less code the executor has to read, the easier it is to locate problems.
 
-// TaskGraph 是一次运行的任务图。
+// TaskGraph is the task graph of one run.
 type TaskGraph struct {
-	// nodes 按声明顺序保存，保证调度结果稳定可复现。
+	// nodes are stored in declaration order to keep scheduling results stable and reproducible.
 	nodes []*graphNode
-	// byID 用于依赖查找。
+	// byID is used for dependency lookup.
 	byID map[string]*graphNode
 }
 
 type graphNode struct {
 	id string
-	// deps 是它依赖的节点 id（这些节点必须先完成）。
+	// deps are the node ids it depends on (those nodes must finish first).
 	deps []string
-	// dependents 是依赖它的节点 id，失败时用这个反向传播「跳过」。
+	// dependents are node ids that depend on it, used to propagate "skip" on failure.
 	dependents []string
-	// writes 是它会改写的路径（glob），用于并行前的冲突检测。
+	// writes are the paths (glob) it will modify, used for conflict detection before parallel runs.
 	writes []string
 }
 
-// NewTaskGraph 从任务列表建图。
+// NewTaskGraph builds a graph from the task list.
 //
-// 依赖用节点名（Name）声明而不是 id，因为用户在 StartRequest 里
-// 写的是名字。建图时统一转成 id。
+// Dependencies are declared by node name (Name) rather than id because users write names in
+// StartRequest. Convert them all to ids when building the graph.
 func NewTaskGraph(tasks []StartTask, ids []string) (*TaskGraph, error) {
 	if len(tasks) != len(ids) {
 		return nil, fmt.Errorf("任务数与 id 数不一致: %d vs %d", len(tasks), len(ids))
@@ -46,7 +46,7 @@ func NewTaskGraph(tasks []StartTask, ids []string) (*TaskGraph, error) {
 
 	g := &TaskGraph{byID: make(map[string]*graphNode, len(tasks))}
 
-	// 先建节点，再连边 —— 依赖可能指向后面声明的任务。
+	// Create nodes first, then edges — dependencies may point to tasks declared later.
 	nameToID := make(map[string]string, len(tasks))
 	for i, t := range tasks {
 		n := &graphNode{id: ids[i], writes: t.Writes}
@@ -65,8 +65,8 @@ func NewTaskGraph(tasks []StartTask, ids []string) (*TaskGraph, error) {
 		for _, dep := range t.DependsOn {
 			depID, ok := nameToID[dep]
 			if !ok {
-				// 依赖一个不存在的名字是配置错误，必须启动前就报出来。
-				// 放到运行时才发现的话，会表现为「节点永远不开始」。
+				// Depending on a nonexistent name is a configuration error and must be reported before start.
+				// Discovering it only at runtime would show up as "the node never starts".
 				return nil, fmt.Errorf("任务 %q 依赖的 %q 不存在", t.Name, dep)
 			}
 			if depID == n.id {
@@ -83,15 +83,15 @@ func NewTaskGraph(tasks []StartTask, ids []string) (*TaskGraph, error) {
 	return g, nil
 }
 
-// detectCycle 用 DFS 找环。
+// detectCycle finds cycles with DFS.
 //
-// 环是致命的：它会让「就绪集合」永远为空，运行卡住而不报错。
-// 所以在启动前一次性查出来。
+// Cycles are fatal: they would keep the "ready set" empty forever and hang the run without an
+// error. So detect them once before starting.
 func (g *TaskGraph) detectCycle() error {
 	const (
-		white = 0 // 未访问
-		gray  = 1 // 在栈上
-		black = 2 // 已完成
+		white = 0 // unvisited
+		gray  = 1 // on stack
+		black = 2 // finished
 	)
 	color := make(map[string]int, len(g.nodes))
 	var stack []string
@@ -100,7 +100,7 @@ func (g *TaskGraph) detectCycle() error {
 	visit = func(id string) error {
 		switch color[id] {
 		case gray:
-			// 找到环：从栈里截出环的部分，报给人看。
+			// Found a cycle: extract the cycle portion from the stack and report it to the user.
 			var cycle []string
 			started := false
 			for _, s := range stack {
@@ -128,7 +128,7 @@ func (g *TaskGraph) detectCycle() error {
 		return nil
 	}
 
-	// 按声明顺序遍历，保证报出来的环是稳定的。
+	// Traverse in declaration order so reported cycles are stable.
 	for _, n := range g.nodes {
 		if err := visit(n.id); err != nil {
 			return err
@@ -137,11 +137,11 @@ func (g *TaskGraph) detectCycle() error {
 	return nil
 }
 
-// Ready 返回当前可以开始的节点 id。
+// Ready returns the node ids that can start now.
 //
-// 一个节点可以开始的条件：它自己的状态是 pending，且所有依赖都是 done。
-// 依赖里只要有一个是 failed 或 skipped，这个节点就应该被跳过 ——
-// 那一步由 MarkSkipped 处理，不在这里返回。
+// A node can start when its own status is pending and all dependencies are done.
+// If any dependency is failed or skipped, the node should be skipped — that is handled by
+// MarkSkipped and not returned here.
 func (g *TaskGraph) Ready(status map[string]string) []string {
 	var out []string
 	for _, n := range g.nodes {
@@ -162,16 +162,16 @@ func (g *TaskGraph) Ready(status map[string]string) []string {
 	return out
 }
 
-// Blocked 返回因为上游失败/跳过而应当跳过的节点。
+// Blocked returns nodes that should be skipped because an upstream node failed/was skipped.
 //
-// 这是 Dagu 那个洞察的落地：任务不需要「完成」，只需要「了结」。
-// 上游挂了导致下游不用跑，那是 skipped 而不是 failed ——
-// 否则一个节点的失败会让整条链看起来全是红的，
-// 掩盖了「真正出问题的只有一个」这个事实。
+// The insight implemented here: a task does not need to be "completed", only "settled".
+// When an upstream failure makes downstream work unnecessary, mark it skipped rather than
+// failed — otherwise one node's failure makes the entire chain look red and hides the fact
+// that "only one thing is actually wrong".
 //
-// needs_review 也传播跳过：上游的改动还没合进来，下游基于它
-// 继续做只会在错误的基线上叠加更多改动。等冲突解决后重跑
-// 才是正确的做法。
+// needs_review also propagates skip: the upstream change has not been merged yet, and building
+// on top of it would only stack more changes on the wrong baseline. Rerunning after the conflict
+// is resolved is the right approach.
 func (g *TaskGraph) Blocked(status map[string]string) []string {
 	var out []string
 	for _, n := range g.nodes {
@@ -189,11 +189,11 @@ func (g *TaskGraph) Blocked(status map[string]string) []string {
 	return out
 }
 
-// Remaining 返回还没了结的节点数。
+// Remaining returns the number of nodes not yet settled.
 //
-// needs_review 算「已了结」：它已经停下了，在等人处理。
-// 如果把它算成未了结，调度循环会一直等它自己变好 —— 而它不会，
-// 于是每次运行都要等到死锁兜底才结束。
+// needs_review counts as "settled": it has stopped and is waiting for a person.
+// If it counted as unsettled, the scheduling loop would wait for it to recover on its own —
+// which it never will — so every run would end only at the deadlock fallback.
 func (g *TaskGraph) Remaining(status map[string]string) int {
 	n := 0
 	for _, node := range g.nodes {
@@ -206,14 +206,13 @@ func (g *TaskGraph) Remaining(status map[string]string) int {
 	return n
 }
 
-// Conflicts 返回两个节点之间写集重叠的路径。
+// Conflicts returns paths whose write sets overlap between two nodes.
 //
-// 并行之前必须查这个：两个 agent 同时改同一个文件，
-// 结果取决于谁后写，而且 diff 里看不出发生了什么。
+// This must be checked before running in parallel: if two agents modify the same file at once,
+// the result depends on who writes last, and the diff does not reveal what happened.
 //
-// 用简单的 glob 前缀匹配而不是完整 glob 库：
-// 声明里最常见的是 "internal/auth/*" 和 "internal/auth/login.go"，
-// 前缀判断足够，而且行为可预测。
+// Uses simple glob prefix matching rather than a full glob library: the most common declarations
+// are "internal/auth/*" and "internal/auth/login.go", so prefix checks suffice and are predictable.
 func Conflicts(a, b []string) []string {
 	var hits []string
 	for _, pa := range a {
@@ -226,20 +225,21 @@ func Conflicts(a, b []string) []string {
 	return hits
 }
 
-// pathsOverlap 判断两个路径声明是否可能命中同一个文件。
+// pathsOverlap reports whether two path declarations may hit the same file.
 //
-// 这里的判断直接决定并行度，所以既不能太宽也不能太窄：
-//   - 太宽：任何同目录的任务都被串行化，并行等于没有
-//   - 太窄：两个 agent 改同一个文件，合并时才发现
+// This decision directly determines parallelism, so it must be neither too broad nor too narrow:
+//   - Too broad: any tasks in the same directory get serialized, leaving no parallelism.
+//   - Too narrow: two agents modify the same file and only find out during merge.
 //
-// 规则：
-//   - 含通配符的按前缀判断（"internal/auth/*" 覆盖该目录下所有文件）
-//   - 都不含通配符时，只有完全相同才算冲突
-//   - 一个声明是另一个的父目录时也算冲突（改整个目录 vs 改其中某个文件）
+// Rules:
+//   - With a wildcard, match by prefix ("internal/auth/*" covers all files under that directory)
+//   - Without wildcards, only exact equality conflicts
+//   - If one declaration is the parent directory of the other, they also conflict (whole directory
+//     vs a single file inside it)
 func pathsOverlap(a, b string) bool {
 	hasGlob := func(p string) bool { return strings.ContainsAny(p, "*?[") }
 
-	// 以通配符开头（"*" 或 "**/*.go"）：与任何东西都可能冲突。
+	// Starts with a wildcard ("*" or "**/*.go"): may conflict with anything.
 	if hasGlob(a) && prefixOf(a) == "" {
 		return true
 	}
@@ -247,7 +247,7 @@ func pathsOverlap(a, b string) bool {
 		return true
 	}
 
-	// 含通配符的一方按前缀判断。
+	// A side with a wildcard is checked by prefix.
 	if hasGlob(a) && strings.HasPrefix(b, prefixOf(a)) {
 		return true
 	}
@@ -255,20 +255,20 @@ func pathsOverlap(a, b string) bool {
 		return true
 	}
 
-	// 都不含通配符：完全相同才冲突。
+	// Neither side has a wildcard: only exact equality conflicts.
 	if a == b {
 		return true
 	}
 
-	// 父目录关系：改 "internal" 和改 "internal/auth/a.go" 会撞。
-	// 用带分隔符的前缀判断，避免 "internal" 误匹配 "internals/x.go"。
+	// Parent directory relationship: changing "internal" and changing "internal/auth/a.go" collide.
+	// Use a separator-boundary prefix check to avoid "internal" matching "internals/x.go".
 	if isDirPrefix(a, b) || isDirPrefix(b, a) {
 		return true
 	}
 	return false
 }
 
-// prefixOf 取 glob 里能确定的前缀部分。
+// prefixOf takes the fixed prefix of a glob.
 func prefixOf(p string) string {
 	if i := strings.IndexAny(p, "*?["); i >= 0 {
 		return p[:i]
@@ -276,14 +276,14 @@ func prefixOf(p string) string {
 	return p
 }
 
-// isDirPrefix 判断 a 是不是 b 的父目录（按路径分隔符对齐）。
+// isDirPrefix reports whether a is a parent directory of b (aligned by path separator).
 func isDirPrefix(a, b string) bool {
 	a = strings.TrimSuffix(filepath.ToSlash(a), "/")
 	b = filepath.ToSlash(b)
 	return strings.HasPrefix(b, a+"/")
 }
 
-// IDs 返回按声明顺序的节点 id。
+// IDs returns node ids in declaration order.
 func (g *TaskGraph) IDs() []string {
 	out := make([]string, len(g.nodes))
 	for i, n := range g.nodes {
@@ -292,7 +292,7 @@ func (g *TaskGraph) IDs() []string {
 	return out
 }
 
-// Dependents 返回直接依赖某节点的 id 列表。
+// Dependents returns the ids of nodes directly depending on a node.
 func (g *TaskGraph) Dependents(id string) []string {
 	n := g.byID[id]
 	if n == nil {
@@ -301,10 +301,10 @@ func (g *TaskGraph) Dependents(id string) []string {
 	return append([]string(nil), n.dependents...)
 }
 
-// SortByDeclaration 按声明顺序排列一组 id。
+// SortByDeclaration sorts a set of ids in declaration order.
 //
-// 调度结果是 map 或随机顺序时，用它恢复稳定顺序 ——
-// 同一份输入应该产生同一份执行顺序，否则日志没法对比。
+// When scheduling results come from a map or random order, this restores a stable order —
+// the same input should produce the same execution order, otherwise logs cannot be compared.
 func (g *TaskGraph) SortByDeclaration(ids []string) []string {
 	rank := make(map[string]int, len(g.nodes))
 	for i, n := range g.nodes {

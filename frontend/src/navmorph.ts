@@ -1,71 +1,77 @@
 /**
- * 布局形变动画，移植自 yetone/magpie 的 navMorph。
+ * Layout morph animation.
  *
- * 侧边栏收起时，导航项从左侧的纵向列表飞进顶部的横向标签条。
- * 这不是「淡出一个、淡入另一个」，而是每个导航项作为一个独立元素
- * 从旧位置补间到新位置 —— 靠浏览器原生的 View Transitions API 实现：
+ * When the sidebar collapses, nav items fly from the vertical list on the left
+ * into the horizontal tab strip at the top.
+ * This is not "fade one out, fade another in": each nav item is an independent
+ * element tweened from its old position to its new one — using the browser's
+ * native View Transitions API:
  *
- *   1. 给每个导航项一个 view-transition-name
- *   2. 用 document.startViewTransition(change) 包住 DOM 变更
- *   3. 浏览器截图前后两帧，自动把同名元素从旧位置补间到新位置
+ *   1. Give each nav item a view-transition-name
+ *   2. Wrap the DOM change in document.startViewTransition(change)
+ *   3. The browser snapshots both frames and automatically tweens elements
+ *      with the same name from old position to new position
  *
- * 为什么不用 CSS transition：导航项在两个布局里的父容器不同
- * （.side-scroll 和 .titlebar__lead），DOM 层级一变，CSS transition
- * 无从下手。View Transitions 是唯一能让元素「跨容器飞行」的原生手段。
+ * Why not CSS transition: nav items have different parent containers in the
+ * two layouts (.side-scroll and .titlebar__lead); when the DOM hierarchy
+ * changes, CSS transition cannot follow. View Transitions is the only native
+ * way to let an element "fly across containers".
  *
- * 参数取自 Magpie：
+ * Parameters:
  *   --morph-t: .32s
- *   --morph-ease: cubic-bezier(.77, 0, .175, 1)   // Mac 侧边栏的 ease-in-ease-out
+ *   --morph-ease: cubic-bezier(.77, 0, .175, 1)   // Mac sidebar ease-in-ease-out
  */
 
-/** 动画时长，与 CSS 的 --morph-t 一致。 */
+/** Animation duration, matching CSS --morph-t. */
 const MORPH_MS = 320
 
-/** 超过这个时间就强制结束，避免某些环境下动画卡死。 */
+/** Force-end after this time to avoid a stuck animation in some environments. */
 const MORPH_MAX = 1500
 
 /**
- * 在 View Transition 中执行一次布局变更。
+ * Run one layout change inside a View Transition.
  *
- * change 必须是同步的 DOM 变更（React 的 setState 不是同步的，
- * 所以调用方要用 flushSync）。
+ * change must be a synchronous DOM change (React's setState is not synchronous,
+ * so callers need flushSync).
  *
- * 不支持 View Transitions、或用户要求减少动效时，直接执行变更，
- * 不做动画 —— 功能不受影响。
+ * When View Transitions are unsupported or the user prefers reduced motion,
+ * run the change directly without animation — functionality is unaffected.
  */
 export function navMorph(change: () => void): void {
-  // 不支持：直接变更
+  // Unsupported: apply change directly
   if (typeof document.startViewTransition !== 'function') {
     change()
     return
   }
 
-  // 减少动效：直接变更
+  // Reduced motion: apply change directly
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     change()
     return
   }
 
   const root = document.documentElement
-  // CSS 靠这个类决定给哪些元素命名 view-transition-name
+  // CSS uses this class to decide which elements get a view-transition-name
   root.classList.add('nav-morph')
 
   let vt: ViewTransition
   try {
     vt = document.startViewTransition(change)
   } catch {
-    // 上一次过渡还没结束就发起新的，会抛错。降级为直接变更。
+    // Starting a new one before the previous transition ends throws; fall back
+    // to applying the change directly.
     root.classList.remove('nav-morph')
     change()
     return
   }
 
-  // 兜底：超时强制结束，防止动画卡住把界面留在中间态
+  // Fallback: force-end on timeout so a stuck animation does not leave the UI
+  // in an intermediate state
   const stuck = window.setTimeout(() => {
     try {
       vt.skipTransition()
     } catch {
-      // 已经结束，忽略
+      // Already finished; ignore
     }
   }, MORPH_MAX)
 

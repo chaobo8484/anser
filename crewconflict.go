@@ -7,59 +7,59 @@ import (
 	"strings"
 )
 
-// 冲突的 agent 解决：让模型试着把两边合到一起。
+// Agent conflict resolution: let the model try to combine both sides.
 //
-// 为什么值得做：冲突是最常见的「运行停住了」的原因，而多数冲突是
-// 机械的（两边改了相邻的行、都加了一个 import）。让人来做是在浪费
-// 他的时间。
+// Why it is worth doing: conflicts are the most common reason a "run stops", and most conflicts
+// are mechanical (both sides changed adjacent lines, or both added an import). Making a human
+// resolve them wastes their time.
 //
-// 为什么危险：模型很容易为了「让代码能通过」而删掉一方的实现。
-// 那种删除在 diff 里看起来是正常改动，review 时很难注意到，而功能
-// 已经悄悄消失了。
+// Why it is dangerous: the model can easily delete one side's implementation to "make the code
+// pass". Such a deletion looks like a normal change in the diff, is hard to notice in review, and
+// the functionality has quietly disappeared.
 //
-// 所以这里的核心不是「怎么让 agent 解冲突」，而是**怎么发现它删掉了
-// 东西**。三道闸门：
+// So the core here is not "how to make an agent resolve conflicts", but **how to detect that it
+// deleted something**. Three gates:
 //
-//  1. 不能残留冲突标记
-//  2. 两侧的独有内容不能整侧消失（SideSurvival）
-//  3. 验证命令必须通过
+//  1. No conflict markers may remain
+//  2. Neither side's unique content may vanish entirely (SideSurvival)
+//  3. Verification commands must pass
 //
-// 任何一道不过就退回 needs_review 交给人，而不是「尽力而为」。
-// 「尽力而为」在这里的含义是「悄悄删掉一半功能」，那不是帮助。
+// If any gate fails, fall back to needs_review for a human instead of "best effort".
+// "Best effort" here means "quietly delete half the functionality", which is not help.
 
-// ResolveOutcome 是一次 agent 解冲突的结果。
+// ResolveOutcome is the result of an agent resolving conflicts.
 type ResolveOutcome struct {
-	// Resolved 表示冲突已经解开且通过了全部检查。
+	// Resolved means the conflict was resolved and all checks passed.
 	Resolved bool
-	// Attempted 表示确实让 agent 试过了。
+	// Attempted means the agent was actually given a try.
 	//
-	// 和 Resolved 分开：Attempted && !Resolved 是「试了但不可信」，
-	// 而 !Attempted 是「没试」（没有 adapter、显式关闭）。
-	// 两种情况对用户的含义不同，混在一起会让报告失真。
+	// Kept separate from Resolved: Attempted && !Resolved is "tried but untrustworthy",
+	// while !Attempted is "not tried" (no adapter, explicitly disabled).
+	// The two mean different things to the user; merging them would distort reports.
 	Attempted bool
-	// Files 是参与解决的文件。
+	// Files are the files involved in the resolution.
 	Files []string
-	// Reason 是失败原因（Resolved 为 false 时有值）。
+	// Reason is the failure reason (set when Resolved is false).
 	Reason string
-	// Note 是 agent 自己说它怎么合的。
+	// Note is the agent's own explanation of how it merged.
 	//
-	// 和 Reason 分开：检查失败时 Reason 是失败原因，而 Note 仍然
-	// 值得让用户看到 ——「它打算删掉 betaFeature」和「它删掉了
-	// betaFeature 所以被拒」是两条互补的信息。
+	// Kept separate from Reason: when a check fails, Reason is the failure reason, while Note is
+	// still worth showing to the user — "it planned to delete betaFeature" and "it deleted
+	// betaFeature so it was rejected" are two complementary pieces of information.
 	Note string
-	// Warnings 是「解开了但可疑」的地方。
+	// Warnings are places that are "resolved but suspicious".
 	//
-	// 即使 Resolved 为 true 也可能有警告：比如两侧都保留了，
-	// 但某一侧只剩三分之一。那种情况放行但要说出来。
+	// Even when Resolved is true there may be warnings: for example both sides were kept, but one
+	// side only has a third left. Allow that through but say so.
 	Warnings []string
 }
 
-// significantLines 把内容拆成「有意义的行」。
+// significantLines splits content into "meaningful lines".
 //
-// 忽略空行、纯符号行、以及过短的行。理由：`}`、`end`、`}` 这类行
-// 在两侧几乎总是相同，把它们算进「独有内容」会让存活率失真 ——
-// 一个把整段实现删掉的解决方式，也可能因为保留了几个花括号
-// 而看起来「存活良好」。
+// Blank lines, punctuation-only lines and lines that are too short are ignored. Reason: lines like
+// `}`, `end`, `}` are almost always identical on both sides, and counting them as "unique content"
+// would distort survival rates — a resolution that deletes an entire implementation could still
+// look like it "survived well" by keeping a few braces.
 func significantLines(s string) map[string]bool {
 	out := make(map[string]bool)
 	for _, line := range strings.Split(s, "\n") {
@@ -67,7 +67,7 @@ func significantLines(s string) map[string]bool {
 		if len([]rune(t)) < 6 {
 			continue
 		}
-		// 纯符号行：只剩括号、分号、逗号之类
+		// Punctuation-only lines: only braces, semicolons, commas, etc.
 		if isPunctuationOnly(t) {
 			continue
 		}
@@ -76,7 +76,7 @@ func significantLines(s string) map[string]bool {
 	return out
 }
 
-// isPunctuationOnly 判断一行是不是只有标点。
+// isPunctuationOnly reports whether a line contains only punctuation.
 func isPunctuationOnly(s string) bool {
 	for _, r := range s {
 		switch r {
@@ -89,30 +89,31 @@ func isPunctuationOnly(s string) bool {
 	return true
 }
 
-// SideSurvival 描述冲突某一侧的内容在解决结果里存活了多少。
+// SideSurvival describes how much of one conflict side's content survived in the resolution.
 type SideSurvival struct {
-	// Unique 是这一侧独有的有意义行数（另一侧没有的）。
+	// Unique is the number of meaningful lines unique to this side (absent on the other side).
 	Unique int
-	// Kept 是这些行里仍然出现在解决结果中的数量。
+	// Kept is how many of those lines still appear in the resolution.
 	Kept int
 }
 
-// Deleted 判断这一侧是否被整体删掉了。
+// Deleted reports whether this side was deleted entirely.
 //
-// 阈值选「独有内容至少 3 行、且一行都没留下」，而不是按比例：
+// The threshold is "at least 3 unique lines, and none of them remain", rather than a ratio:
 //
-//   - 少于 3 行时样本太小。两侧各加一行 import 的冲突，
-//     解完只留一个 import 是正常的，不该报警。
-//   - 按比例会误伤合法解决。真正要抓的失败模式是「整侧消失」，
-//     而那是一个非零即一的现象 —— 部分保留通常是真在合并。
+//   - Fewer than 3 lines is too small a sample. In a conflict where both sides add one import,
+//     leaving only one import after resolving is normal and should not raise an alarm.
+//   - Ratios would flag legitimate resolutions. The failure mode we really want to catch is
+//     "an entire side disappears", which is all-or-nothing — partial retention usually means
+//     the merge is genuine.
 func (s SideSurvival) Deleted() bool {
 	return s.Unique >= 3 && s.Kept == 0
 }
 
-// MostlyDeleted 判断这一侧是否保留了不到三分之一。
+// MostlyDeleted reports whether less than a third of this side remains.
 //
-// 这不判失败，只用来产生警告：一个合法的解决也可能大量重写某一侧
-// （比如把两段合并成一段更短的），但那值得让人看一眼。
+// This is not a failure, only a warning: a legitimate resolution may heavily rewrite one side
+// (e.g. combining two segments into one shorter one), but that is worth a human look.
 func (s SideSurvival) MostlyDeleted() bool {
 	if s.Unique < 3 {
 		return false
@@ -120,11 +121,11 @@ func (s SideSurvival) MostlyDeleted() bool {
 	return s.Kept*3 < s.Unique
 }
 
-// AnalyzeSurvival 对比两侧的原始内容和解决后的结果。
+// AnalyzeSurvival compares both sides' original content with the resolved result.
 //
-// 「独有」的定义是「只在这一侧出现的行」。两侧共有的行不参与判断：
-// 它们本来就该出现在结果里，而保留它们不能说明 agent 保留了这一侧
-// 的意图。
+// "Unique" means "lines appearing only on this side". Lines shared by both sides do not
+// participate: they are expected to appear in the result anyway, and keeping them does not show
+// that the agent preserved this side's intent.
 func AnalyzeSurvival(ours, theirs, resolved string) (SideSurvival, SideSurvival) {
 	o := significantLines(ours)
 	t := significantLines(theirs)
@@ -152,14 +153,14 @@ func AnalyzeSurvival(ours, theirs, resolved string) (SideSurvival, SideSurvival)
 	return so, st
 }
 
-// conflictMarkers 是 git 写入冲突文件的标记前缀。
+// conflictMarkers are the marker prefixes git writes into conflicted files.
 var conflictMarkers = []string{"<<<<<<< ", ">>>>>>> ", "||||||| "}
 
-// HasConflictMarkers 返回仍然残留冲突标记的文件。
+// HasConflictMarkers returns files that still contain conflict markers.
 //
-// `=======` 单独不算：它可能是 Markdown 的下划线标题、也可能出现在
-// 注释分隔线里。只有和 `<<<<<<<` / `>>>>>>>` 成对出现才有意义，
-// 而那两个已经足够判定。
+// `=======` alone does not count: it could be a Markdown underline heading or appear in a
+// comment separator. It is only meaningful paired with `<<<<<<<` / `>>>>>>>`, and those two
+// are already enough to decide.
 func HasConflictMarkers(dir string, files []string) []string {
 	var dirty []string
 	for _, rel := range files {
@@ -184,7 +185,7 @@ func HasConflictMarkers(dir string, files []string) []string {
 	return dirty
 }
 
-// readFileIn 读 dir 下的一个相对路径文件。
+// readFileIn reads a relative-path file under dir.
 func readFileIn(dir, rel string) (string, error) {
 	body, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
 	if err != nil {
@@ -193,22 +194,22 @@ func readFileIn(dir, rel string) (string, error) {
 	return string(body), nil
 }
 
-// CheckResolution 检查一次解决结果是否可信。
+// CheckResolution verifies whether a resolution is trustworthy.
 //
-// sides 是冲突发生时抓下来的两侧原始内容（在 agent 动手之前抓的，
-// 因为解决之后 git 的 stage 2/3 就没了）。
+// sides are the original contents of both sides captured when the conflict occurred (captured
+// before the agent touched them, because git's stage 2/3 are gone after resolution).
 func CheckResolution(dir string, sides map[string][2]string) (warnings []string, err error) {
 	var files []string
 	for rel := range sides {
 		files = append(files, rel)
 	}
 
-	// 闸门一：不能残留冲突标记。
+	// Gate one: no conflict markers may remain.
 	if dirty := HasConflictMarkers(dir, files); len(dirty) > 0 {
 		return nil, fmt.Errorf("仍然残留冲突标记: %s", strings.Join(dirty, ", "))
 	}
 
-	// 闸门二：两侧的独有内容不能整侧消失。
+	// Gate two: neither side's unique content may vanish entirely.
 	for rel, pair := range sides {
 		resolved, rerr := readFileIn(dir, rel)
 		if rerr != nil {
@@ -240,11 +241,12 @@ func CheckResolution(dir string, sides map[string][2]string) (warnings []string,
 	return warnings, nil
 }
 
-// BuildConflictPrompt 组装解冲突的 prompt。
+// BuildConflictPrompt assembles the conflict-resolution prompt.
 //
-// 措辞上刻意强调「不要删掉任何一方的功能」，因为那是模型最容易做的
-// 取巧。但真正兜底的不是这句话，是 CheckResolution —— 提示只是提高
-// 一次成功的概率，检查才是保证。
+// The wording deliberately emphasizes "do not delete either side's functionality", because that
+// is the easiest shortcut for the model. But the real safety net is not this sentence; it is
+// CheckResolution — the prompt only raises the chance of success on the first try, the check is
+// the guarantee.
 func BuildConflictPrompt(conflicts []string, verify []string) string {
 	var b strings.Builder
 

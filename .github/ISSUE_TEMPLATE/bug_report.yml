@@ -1,0 +1,86 @@
+name: Bug report
+description: Report a problem with Anser
+title: '[Bug]: '
+type: Bug
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for Anser bugs. Include enough detail for someone else to reproduce the issue.
+
+        Please write your issue in English or 中文.
+        请尽量用中文或英文描述问题。
+
+  - type: input
+    id: version
+    attributes:
+      label: Anser version
+      description: 'Settings → About shows the version.'
+      placeholder: 0.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where were you using Anser?
+      description: Which part of the app shows the bug?
+      options:
+        - Canvas
+        - Settings
+        - Browser / Web nodes
+        - Terminal
+        - Crew
+        - Build / Chat
+        - Agent integration
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      description: The device you were using.
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: setup
+    attributes:
+      label: Agent, provider and model
+      description: Optional. Which agent/CLI, provider, and model were in use?
+      placeholder: Claude Code → Anthropic → claude-sonnet
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What happened, and what you expected
+      placeholder: Describe the actual behavior and the expected behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error text or logs
+      description: Paste the exact error. Remove keys, tokens, cookies, and other secrets first.
+      render: text

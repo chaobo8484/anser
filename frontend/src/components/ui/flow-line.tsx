@@ -1,8 +1,6 @@
-/* FlowLine — archify's Ambient Flow, ported to React.
-   A drawn route with an optional dashed rail and arrowhead, and a travelling
-   comet when live: wake · glow · halo · tail · head, a sparking tail, a
-   landing ripple and a target-node glow. Recipe measured from the archify
-   renderer (assets/template.html + renderers/shared/geometry.mjs):
+/* FlowLine: a drawn route with an optional dashed rail and arrowhead, plus a travelling
+   comet when live: wake · glow · halo · tail · head, with a sparking tail, landing ripple
+   and target-node glow.
      speed 280px/s · cubic-bezier(0.45, 0.05, 0.35, 1)
      peaks halo .17 / glow .5 / tail .42 / head .95 / wake .3 / ripple .65
      headLen = clamp(len·0.03, 7, 14) · haloLen = clamp(len·0.07, 12, 22)
@@ -40,7 +38,7 @@ export interface FlowLineProps {
   /** the page surface the line sits on — used by the mask underlay */
   maskColor?: string;
   className?: string;
-  /** the layers' peak opacities (defaults are the measured archify values) */
+  /** the layers' peak opacities (defaults are the measured values) */
   peaks?: Partial<Record<"halo" | "glow" | "tail" | "head" | "wake" | "ripple", number>>;
   /** show the landing ripple (default true) */
   ripple?: boolean;
@@ -54,7 +52,7 @@ export interface FlowLineProps {
 
 const PEAKS = { halo: 0.17, glow: 0.5, tail: 0.42, head: 0.95, wake: 0.3, ripple: 0.65 };
 
-/** the sparking tail pattern, measured from archify's builder */
+/** the sparking tail pattern used by the comet */
 function tailPattern(len: number): { pattern: string; length: number } {
   if (len >= 120) {
     return { pattern: `2.5 2 4 3 5.5 4.5 8 ${(len - 30).toFixed(1)}`, length: 30 };

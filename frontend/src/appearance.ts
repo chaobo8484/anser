@@ -2,18 +2,18 @@ import { useCallback, useEffect, useState } from 'react'
 import type { UiLocale } from './ui-copy'
 
 /**
- * 界面设置：主题 + 字号 + 语言。
+ * UI settings: theme + font scale + language.
  *
- * 三套值都落在 localStorage，并直接作用到 <html> 上：
- *   - 主题写 class="dark"  —— crew 组件的样式全部挂在 .dark 作用域下，
- *     应用自己的配色则靠 :root / .dark 里的 CSS 变量切换，两者同步生效。
- *   - 字号写 --ui-scale —— 外壳的尺寸都以它为单位，改一个值整体缩放。
- *   - 语言只影响文案表的选择，不改任何样式。
+ * All three values live in localStorage and apply directly to <html>:
+ *   - Theme writes class="dark" -- all crew component styles live under the .dark scope,
+ *     while the app's own palette switches via CSS variables in :root / .dark; both take effect together.
+ *   - Font scale writes --ui-scale -- shell dimensions are based on it, so one value scales everything.
+ *   - Language only selects the copy table and changes no styles.
  *
- * 为什么字号用 CSS 变量而不是改 font-size：
- * 外壳里有大量写死的 px（行高 34、图标 18、按钮 26……），
- * 只改 font-size 会变成「字变大但行高不动」，文字被裁或挤在一起。
- * 用 --ui-scale 乘进每个尺寸，字、行高、图标、间距一起缩放，比例才不变。
+ * Why font scale uses a CSS variable instead of changing font-size:
+ * the shell has many hardcoded px values (line height 34, icons 18, buttons 26...);
+ * changing only font-size gives "text grows but line height does not", clipping or crowding text.
+ * Multiplying every dimension by --ui-scale scales text, line height, icons, and spacing together, preserving ratios.
  */
 
 export type ThemeMode = 'light' | 'dark' | 'system'
@@ -23,7 +23,7 @@ const THEME_KEY = 'anser.appearance.theme'
 const SCALE_KEY = 'anser.appearance.scale'
 const LOCALE_KEY = 'anser.appearance.locale'
 
-/** 字号档位到缩放系数的映射。1 是默认值，不改任何东西。 */
+/** Mapping from font scale level to scale factor. 1 is the default and changes nothing. */
 export const SCALE_FACTOR: Record<FontScale, number> = {
   small: 0.9,
   medium: 1,
@@ -34,7 +34,7 @@ export const SCALE_OPTIONS: FontScale[] = ['small', 'medium', 'large']
 export const THEME_OPTIONS: ThemeMode[] = ['light', 'dark', 'system']
 export const LOCALE_OPTIONS: UiLocale[] = ['zh', 'en']
 
-/** 语言选项自身在切换器里的显示名。用各语言的自称，而不是翻译。 */
+/** Display name of each language option in the switcher. Uses each language's own endonym, not a translation. */
 export const LOCALE_LABEL: Record<UiLocale, string> = {
   zh: '简体中文',
   en: 'English',
@@ -45,11 +45,11 @@ function readTheme(): ThemeMode {
     const v = localStorage.getItem(THEME_KEY)
     if (v === 'light' || v === 'dark' || v === 'system') return v
   } catch {
-    // 存储不可用，用默认值
+    // Storage unavailable; use the default
   }
-  // 首次启动跟随系统：用户的操作系统已经表达过明暗偏好，
-  // 硬编码成浅色会在深色系统上开出一块刺眼的白。
-  // 与语言的默认值同一个原则 —— 有系统信息就先听系统的。
+  // On first launch, follow the system: the user's OS already expresses a light/dark preference,
+  // and hardcoding light would flash a harsh white on a dark system.
+  // Same principle as the language default -- when system info exists, listen to the system first.
   return 'system'
 }
 
@@ -58,7 +58,7 @@ function readScale(): FontScale {
     const v = localStorage.getItem(SCALE_KEY)
     if (v === 'small' || v === 'medium' || v === 'large') return v
   } catch {
-    // 存储不可用，用默认值
+    // Storage unavailable; use the default
   }
   return 'medium'
 }
@@ -68,28 +68,28 @@ function readLocale(): UiLocale {
     const v = localStorage.getItem(LOCALE_KEY)
     if (v === 'zh' || v === 'en') return v
   } catch {
-    // 存储不可用，用默认值
+    // Storage unavailable; use the default
   }
-  // 首次启动跟随系统语言：中文环境用中文，其余用英文。
-  // navigator.language 可能是 zh-CN / zh-Hans-CN 等形式，只判断前缀。
+  // On first launch, follow the system language: Chinese locales use Chinese, others English.
+  // navigator.language may be zh-CN / zh-Hans-CN etc.; only check the prefix.
   if (typeof navigator !== 'undefined' && /^zh/i.test(navigator.language)) return 'zh'
   return 'en'
 }
 
-/** 系统当前是否处于深色。system 模式下用它决定实际主题。 */
+/** Whether the system is currently in dark mode. Used to resolve the actual theme in system mode. */
 function systemPrefersDark() {
   return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches
 }
 
 /**
- * 把主题落到 DOM 上。
- * resolved 为 'dark' 时加 class，否则移除 —— crew 的样式只认 .dark 类，
- * 不认 prefers-color-scheme，所以这里必须算出确定值再写类名。
+ * Applies the theme to the DOM.
+ * Adds the class when resolved is 'dark', otherwise removes it -- crew styles only recognize the .dark class,
+ * not prefers-color-scheme, so we must compute a definite value before writing the class name.
  */
 function applyTheme(mode: ThemeMode) {
   const dark = mode === 'dark' || (mode === 'system' && systemPrefersDark())
   document.documentElement.classList.toggle('dark', dark)
-  // 让原生控件（滚动条、输入框）也跟着切换配色
+  // Make native controls (scrollbars, inputs) switch palette as well
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
 }
 
@@ -104,7 +104,7 @@ export interface Appearance {
   setTheme: (t: ThemeMode) => void
   setScale: (s: FontScale) => void
   setLocale: (l: UiLocale) => void
-  /** 当前实际生效的是深色还是浅色。system 模式下由系统决定。 */
+  /** Whether dark or light is actually in effect. In system mode this is decided by the system. */
   resolvedDark: boolean
 }
 
@@ -116,13 +116,13 @@ export function useAppearance(): Appearance {
     () => theme === 'dark' || (theme === 'system' && systemPrefersDark()),
   )
 
-  // 主题变化时写 DOM，并记录实际生效的明暗
+  // Write theme to the DOM on change and record the effective dark/light value
   useEffect(() => {
     applyTheme(theme)
     setResolvedDark(theme === 'dark' || (theme === 'system' && systemPrefersDark()))
   }, [theme])
 
-  // system 模式下要跟随系统变化，否则用户切系统主题时应用不响应
+  // In system mode, follow system changes; otherwise the app would not respond when the user switches the OS theme
   useEffect(() => {
     if (theme !== 'system') return
     if (typeof matchMedia !== 'function') return
@@ -144,7 +144,7 @@ export function useAppearance(): Appearance {
     try {
       localStorage.setItem(THEME_KEY, t)
     } catch {
-      // 忽略
+      // Ignore
     }
   }, [])
 
@@ -153,7 +153,7 @@ export function useAppearance(): Appearance {
     try {
       localStorage.setItem(SCALE_KEY, s)
     } catch {
-      // 忽略
+      // Ignore
     }
   }, [])
 
@@ -162,11 +162,11 @@ export function useAppearance(): Appearance {
     try {
       localStorage.setItem(LOCALE_KEY, l)
     } catch {
-      // 忽略
+      // Ignore
     }
   }, [])
 
-  // 语言同时写进 <html lang>：读屏软件靠它选择发音，浏览器也据此断行
+  // Also write the locale to <html lang>: screen readers use it to choose pronunciation, and browsers use it for line breaking
   useEffect(() => {
     document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en'
   }, [locale])

@@ -140,6 +140,7 @@ function ToolFallbackDuration({
 
 function ToolFallbackTrigger({
   toolName,
+  activity,
   status,
   isError,
   responseDeliveryStatus,
@@ -147,6 +148,7 @@ function ToolFallbackTrigger({
   ...props
 }: React.ComponentProps<typeof CollapsibleTrigger> & {
   toolName: string;
+  activity?: string;
   status?: ToolCallMessagePartStatus;
   isError?: ToolCallMessagePart["isError"];
   responseDeliveryStatus?: ToolCallMessagePart["responseDeliveryStatus"];
@@ -161,23 +163,26 @@ function ToolFallbackTrigger({
   // reported, so the outcome of the call is unknown: its request may
   // still have reached the tool.
   const isInterrupted = statusType === "incomplete" && !isCancelled && !isError;
+  // These labels are the only part this project customizes -- the rest of this interface is in Chinese
+  // ("Send message", "Loading history"). Mixing two languages would make tool cards suddenly say
+  // "Used tool: read" in a Chinese conversation, reading like unfinished localization.
   const incompleteLabel = isCancelled
-    ? "Cancelled"
+    ? "已取消"
     : isInterrupted
-      ? "Interrupted"
-      : "Failed";
+      ? "已中断"
+      : "失败";
 
   const Icon = statusIconMap[statusType];
   const label =
     responseDeliveryStatus === "queued"
-      ? "Reply queued, not sent yet"
+      ? "回复已排队，尚未发送"
       : statusType === "running"
-        ? "Running tool"
+        ? "正在调用"
         : statusType === "requires-action"
-          ? "Waiting on tool"
+          ? "等待确认"
           : statusType === "incomplete"
-            ? `${incompleteLabel} tool`
-            : "Used tool";
+            ? incompleteLabel
+            : "已调用";
 
   return (
     <CollapsibleTrigger
@@ -205,7 +210,18 @@ function ToolFallbackTrigger({
           isRunning && "shimmer motion-reduce:animate-none",
         )}
       >
-        {label}: <b>{toolName}</b>
+        {label}
+        {activity ? (
+          <>
+            {"："}
+            <b>{activity}</b>
+          </>
+        ) : (
+          <>
+            {"："}
+            <b>{toolName}</b>
+          </>
+        )}
       </span>
       <ToolFallbackDuration />
       <ChevronDownIcon
@@ -259,13 +275,27 @@ function ToolFallbackContent({
 }
 
 function ToolFallbackArgs({
+  args,
   argsText,
   className,
   ...props
 }: React.ComponentProps<"div"> & {
+  args?: unknown;
   argsText?: string;
 }) {
-  if (!argsText) return null;
+  /* The expanded panel shows raw arguments (path / command line), not JSON.
+   *
+   * argsText is JSON.stringify({activity, detail}); dumping it directly would show
+   * {"activity":"Read main.go","detail":"src/main.go"} -- the user opens it
+   * to see the full path, not this wrapper. So prefer detail, and fall back to
+   * argsText only if it is unavailable. */
+  const detail =
+    typeof (args as { detail?: unknown } | undefined)?.detail === "string"
+      ? (args as { detail: string }).detail
+      : undefined;
+  const body = detail || argsText;
+
+  if (!body) return null;
 
   return (
     <div
@@ -274,7 +304,7 @@ function ToolFallbackArgs({
       {...props}
     >
       <pre className="aui-tool-fallback-args-value bg-muted/50 text-foreground/90 rounded-md p-2.5 text-xs break-words whitespace-pre-wrap">
-        {argsText}
+        {body}
       </pre>
     </div>
   );
@@ -1213,6 +1243,7 @@ function ToolFallbackApprovalImpl({
 
 const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   toolName,
+  args,
   argsText,
   result,
   isError,
@@ -1224,6 +1255,16 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   approval,
   respondToApproval,
 }) => {
+  /* activity is a human-readable phrase assembled on the Go side ("Read main.go"), placed in args.
+   *
+   * Why not display toolName directly: toolName is the ACP machine name
+   * (read / shell / tool_call), and showing "Called: read" on the card means nothing
+   * to the user -- what they want is "which file is being touched". The copy is generated on the Go side so it
+   * shares the same verb table with crew cards; writing it in two places would inevitably drift. */
+  const activity =
+    typeof (args as { activity?: unknown } | undefined)?.activity === "string"
+      ? (args as { activity: string }).activity
+      : undefined;
   const isCancelled =
     status?.type === "incomplete" && status.reason === "cancelled";
   const isRequiresAction = status?.type === "requires-action";
@@ -1268,6 +1309,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
     <ToolFallbackRoot open={open} onOpenChange={setOpen}>
       <ToolFallbackTrigger
         toolName={toolName}
+        activity={activity}
         status={status}
         isError={isError}
         responseDeliveryStatus={responseDeliveryStatus}
@@ -1275,6 +1317,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
       <ToolFallbackContent>
         <ToolFallbackError status={status} />
         <ToolFallbackArgs
+          args={args}
           argsText={argsText}
           className={cn(isCancelled && "opacity-60")}
         />

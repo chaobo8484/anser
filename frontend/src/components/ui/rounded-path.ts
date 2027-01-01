@@ -1,8 +1,6 @@
-/* Rounded orthogonal routes — a port of archify's `roundedPath`
-   (renderers/shared/geometry.mjs): a polyline of vertices becomes an
-   M/L/Q command string where every corner is a quadratic bend of the given
-   radius, clamped to half of each adjoining segment so short segments never
-   produce overlapping curves (r < 1 falls back to a sharp L). */
+/* Rounded orthogonal routes: a polyline of vertices becomes an M/L/Q command string
+   where every corner is a quadratic bend of the given radius, clamped to half of each
+   adjoining segment so short segments never overlap (r < 1 falls back to a sharp L). */
 
 export type Pt2 = [number, number];
 

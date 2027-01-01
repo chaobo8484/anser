@@ -1,39 +1,40 @@
 import { useEffect, useRef, useState } from 'react'
 
-/** 系统是否要求减少动效。开启时不保留退场帧，元素立刻卸载。 */
+/** Whether the system asks for reduced motion. When enabled, no exit frame is kept and elements unmount immediately. */
 function reducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
 /**
- * 让一个「开 / 关」元素在关闭时继续挂载，直到退场动画播完。
+ * Keeps an open/closed element mounted while it closes until the exit animation finishes.
  *
- * 为什么需要它：CSS 只能给「存在」的元素播动画。React 里 `open && <div>` 这种写法
- * 在 open 变 false 的同一帧就把元素卸载了，退场动画根本没有机会开始 ——
- * 结果就是展开有动画、收起瞬间消失，两边的节奏对不上。
+ * Why this is needed: CSS can only animate elements that exist. In React, `open && <div>`
+ * unmounts the element in the same frame open becomes false, so the exit animation never
+ * gets a chance to start — the result is an animated open but an instant close, and the
+ * timing on the two sides does not match.
  *
- * 用法：
+ * Usage:
  *
  *   const presence = usePresence(open, 180)
  *   return presence.mounted
  *     ? <div data-state={presence.state}>…</div>
  *     : null
  *
- * 元素上写 `data-state="open" | "closed"`，CSS 里据此选进入 / 退出动画：
+ * Put `data-state="open" | "closed"` on the element and use it in CSS to pick the enter/exit animation:
  *
  *   [data-state='open']   { animation: in  180ms both }
  *   [data-state='closed'] { animation: out 140ms both }
  *
- * `duration` 必须不小于 CSS 里的退场动画时长 —— 这里不读计算样式，
- * 因为动画可能被 `prefers-reduced-motion` 关掉，那时读到的时长是 0，
- * 而那种情况下我们要的正是「立刻卸载」，所以直接判定系统偏好。
+ * `duration` must be at least the CSS exit animation duration — computed styles are not read
+ * here because animation may be disabled by `prefers-reduced-motion`, in which case the
+ * duration reads as 0; we want immediate unmount in that case, so check the system preference directly.
  */
 export function usePresence(
   open: boolean,
   duration = 160,
 ): { mounted: boolean; state: 'open' | 'closed' } {
   const [mounted, setMounted] = useState(open)
-  /** 首次渲染就是关的：不要播退场动画，否则页面一加载就会闪一下 */
+  /** First render starts closed: do not play the exit animation, or the page flashes on load */
   const everOpened = useRef(open)
 
   useEffect(() => {
@@ -42,7 +43,7 @@ export function usePresence(
       setMounted(true)
       return
     }
-    /* 从未打开过：不需要退场 */
+    /* Never opened: no exit needed */
     if (!everOpened.current) {
       setMounted(false)
       return

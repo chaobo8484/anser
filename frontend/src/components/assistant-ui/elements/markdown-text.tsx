@@ -21,8 +21,9 @@ import {
 import type { TextMessagePartProps } from "@assistant-ui/react";
 import { CheckIcon, CopyIcon, ImageIcon } from "lucide-react";
 
-import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { Button } from "@/components/ui/button";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
+import { intelligentUiComponentsByLanguage } from "@/intelligent-ui/components";
 import { cn } from "@/lib/utils";
 import { canPreload, hostOf } from "../utils/href";
 
@@ -69,6 +70,15 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
 }) => {
   const stableComponents = useShallowStable(components);
   const stableComponentsByLanguage = useShallowStable(componentsByLanguage);
+  const resolvedComponentsByLanguage = useMemo<
+    MarkdownTextPrimitiveProps["componentsByLanguage"]
+  >(() => {
+    if (!stableComponentsByLanguage) return intelligentUiComponentsByLanguage;
+    return {
+      ...intelligentUiComponentsByLanguage,
+      ...stableComponentsByLanguage,
+    };
+  }, [stableComponentsByLanguage]);
   const markdownComponents = useMemo(() => {
     if (!stableComponents) return defaultComponents;
     return {
@@ -83,7 +93,7 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
         remarkPlugins={[remarkGfm]}
         className="aui-md"
         components={markdownComponents}
-        componentsByLanguage={stableComponentsByLanguage}
+        componentsByLanguage={resolvedComponentsByLanguage}
         defer
       />
     </ImageOriginsContext.Provider>
@@ -104,14 +114,20 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
       <span className="aui-code-header-language text-muted-foreground font-medium lowercase">
         {language}
       </span>
-      <TooltipIconButton tooltip="Copy" onClick={onCopy}>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label="Copy"
+        className="aui-button-icon size-6 p-1 active:scale-90"
+        onClick={onCopy}
+      >
         {!isCopied && (
           <CopyIcon className="animate-in zoom-in-75 fade-in duration-150 motion-reduce:animate-none" />
         )}
         {isCopied && (
           <CheckIcon className="animate-in zoom-in-50 fade-in duration-200 ease-out motion-reduce:animate-none" />
         )}
-      </TooltipIconButton>
+      </Button>
     </div>
   );
 };
@@ -236,7 +252,7 @@ const defaultComponents = memoizeMarkdownComponents({
   th: ({ className, ...props }) => (
     <th
       className={cn(
-        "aui-md-th bg-muted px-3 py-1.5 text-start font-medium first:rounded-ss-lg last:rounded-se-lg [[align=center]]:text-center [[align=right]]:text-right",
+        "aui-md-th px-3 py-1.5 text-start font-medium [[align=center]]:text-center [[align=right]]:text-right",
         className,
       )}
       {...props}
@@ -245,7 +261,7 @@ const defaultComponents = memoizeMarkdownComponents({
   td: ({ className, ...props }) => (
     <td
       className={cn(
-        "aui-md-td border-muted-foreground/20 border-s border-b px-3 py-1.5 text-start last:border-e [[align=center]]:text-center [[align=right]]:text-right",
+        "aui-md-td px-3 py-1.5 text-start [[align=center]]:text-center [[align=right]]:text-right",
         className,
       )}
       {...props}
@@ -253,10 +269,7 @@ const defaultComponents = memoizeMarkdownComponents({
   ),
   tr: ({ className, ...props }) => (
     <tr
-      className={cn(
-        "aui-md-tr m-0 border-b p-0 first:border-t [&:last-child>td:first-child]:rounded-es-lg [&:last-child>td:last-child]:rounded-ee-lg",
-        className,
-      )}
+      className={cn("aui-md-tr m-0 p-0", className)}
       {...props}
     />
   ),
@@ -276,13 +289,7 @@ const defaultComponents = memoizeMarkdownComponents({
     />
   ),
   pre: ({ className, ...props }) => (
-    <pre
-      className={cn(
-        "aui-md-pre border-border/50 bg-muted/30 overflow-x-auto rounded-t-none rounded-b-xl border border-t-0 p-3.5 text-[13px] leading-relaxed",
-        className,
-      )}
-      {...props}
-    />
+    <pre className={cn("aui-md-pre quiet-scrollbar", className)} {...props} />
   ),
   img: function Image({ className, src, alt, ...props }) {
     const origins = useContext(ImageOriginsContext);
@@ -321,17 +328,35 @@ const defaultComponents = memoizeMarkdownComponents({
       </picture>
     );
   },
-  code: function Code({ className, ...props }) {
+  code: function Code({ className, children, ...props }) {
     const isCodeBlock = useIsMarkdownCodeBlock();
     return (
       <code
         className={cn(
-          !isCodeBlock &&
-            "aui-md-inline-code bg-muted rounded-md px-1.5 py-0.5 font-mono text-[0.85em]",
+          isCodeBlock
+            ? "aui-md-code-block"
+            : "aui-md-inline-code bg-foreground/[0.06] text-foreground/90 rounded-md py-0.5 font-mono text-[0.85em]",
           className,
         )}
         {...props}
-      />
+      >
+        {isCodeBlock ? (
+          children
+        ) : (
+          <>
+            {/* Inline code spacing is made with real characters rather than padding:
+                browsers do not paint padding into selection, so dragging across inline code
+                produces disconnected blue rectangles; real text placeholders form a continuous selection. */}
+            <span className="aui-md-inline-code__pad" aria-hidden="true">
+              {" "}
+            </span>
+            {children}
+            <span className="aui-md-inline-code__pad" aria-hidden="true">
+              {" "}
+            </span>
+          </>
+        )}
+      </code>
     );
   },
   CodeHeader,

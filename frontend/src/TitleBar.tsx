@@ -7,25 +7,24 @@ import type { SettingsCategory } from './settings-nav'
 import type { UiCopy } from './ui-copy'
 
 /**
- * 无边框窗口的标题栏。
+ * Title bar for the frameless window.
  *
- * 窗口设为 Frameless 后，系统标题栏（图标 + 文字 + 最小化/最大化/关闭）
- * 整体消失。这里画：
- *   左：展开侧边栏的按钮 + 品牌（侧边栏收起时）
- *   中：主导航的横向标签（侧边栏收起时）
- *   右：最小化 / 最大化 / 关闭
+ * With the window set to Frameless, the system title bar (icon + text + minimize/maximize/close)
+ * disappears completely. This draws:
+ *   Left: expand-sidebar button + brand (when the sidebar is collapsed)
+ *   Center: horizontal tabs of the main navigation (when the sidebar is collapsed)
+ *   Right: minimize / maximize / close
  *
- * 侧边栏展开时，导航在侧边栏里，标题栏左侧留空作为拖动区。
- * 这与 Magpie 的做法一致：同一份导航在侧边栏和标题栏之间搬移。
+ * When the sidebar is expanded, navigation lives in the sidebar and the left side of the title bar is left empty as a drag area.
  *
- * 按钮字形取自 Windows 自带的图标字体，与系统原生标题栏按钮一致：
- *   Segoe Fluent Icons（Windows 11）/ Segoe MDL2 Assets（Windows 10）。
+ * Button glyphs come from Windows' built-in icon fonts, matching native title bar buttons:
+ *   Segoe Fluent Icons (Windows 11) / Segoe MDL2 Assets (Windows 10).
  *
- * 拖动依赖 CSS 的 app-region: drag，需要 Go 侧开启
- * WebviewWindowOptions.WindowsWindow.NonClientRegionSupport。
+ * Dragging relies on CSS app-region: drag, which requires enabling
+ * WebviewWindowOptions.WindowsWindow.NonClientRegionSupport on the Go side.
  */
 
-/** Windows 标题栏按钮的私有区码位，两套字体通用。 */
+/** Private-use code points for Windows title bar buttons, shared by both fonts. */
 const GLYPH = {
   minimise: '\uE921', // ChromeMinimize
   maximise: '\uE922', // ChromeMaximize
@@ -38,9 +37,9 @@ interface TitleBarProps {
   onSelect: (id: SectionId) => void
   collapsed: boolean
   onToggleCollapse: () => void
-  /** 界面文案，随语言切换 */
+  /** UI copy, switches with language */
   copy: UiCopy
-  /** 设置分类。侧边栏收起时，分类从顶部的「设置」标签弹出。 */
+  /** Settings category. When the sidebar is collapsed, categories pop out from the top "Settings" tab. */
   settingsCategory: SettingsCategory
   onSelectSettingsCategory: (id: SettingsCategory) => void
   settingsOpen: boolean
@@ -60,7 +59,7 @@ export default function TitleBar({
 }: TitleBarProps) {
   const [maximised, setMaximised] = useState(false)
 
-  // 最大化状态要跟随窗口变化，否则按钮字形会和实际状态不符
+  // Maximized state must track window changes, otherwise the button glyph won't match the actual state
   useEffect(() => {
     const sync = () => {
       Window.IsMaximised().then(setMaximised).catch(() => {})
@@ -73,10 +72,10 @@ export default function TitleBar({
 
   return (
     <div className="titlebar">
-      {/* 侧边栏收起时才在标题栏左侧显示：品牌 + 展开按钮 + 横向标签。
-          按钮放在品牌右侧，与侧边栏里的顺序一致，
-          这样切换时按钮位置不会跳。
-          展开时这里留空，整块是拖动区。 */}
+      {/* Shown on the left of the title bar only when the sidebar is collapsed: brand + expand button + horizontal tabs.
+          The button sits to the right of the brand, matching the order in the sidebar,
+          so the button doesn't jump when toggling.
+          When expanded this stays empty and the whole area is a drag region. */}
       {collapsed ? (
         <div className="titlebar__lead">
           <span className="titlebar__brand">

@@ -1,7 +1,7 @@
-/* 新建运行面板。
+/* New run panel.
  *
- * 用现有的 --bg / --text / --border / --accent 变量，
- * 不引入新的颜色体系 —— 深色模式自动跟随。
+ * Uses the existing --bg / --text / --border / --accent variables and does
+ * not introduce a new color system — dark mode follows automatically.
  */
 
 .newrun {
@@ -43,9 +43,9 @@
   color: var(--text);
 }
 
-/* 环境提示条：路径 + 若干标签。
-   标签用文字而不是图标：git / 非 git / 无提交 这三件事的差别
-   需要读清楚，图标表达不了。 */
+/* Environment hint bar: path + several tags.
+   Tags use text instead of icons: the differences between git / non-git / no commits
+   need to be read clearly; icons cannot express them. */
 .newrun__env {
   display: flex;
   align-items: center;
@@ -183,9 +183,9 @@
   color: var(--accent);
 }
 
-/* 单个任务卡：白底、细边、内部纵向排。
-   和 crew 卡片的视觉语言一致（都是「一块内容」），
-   但更紧凑 —— 这里是表单，不是状态展示。 */
+/* Single task card: white background, thin border, vertical stack inside.
+   Same visual language as crew cards ("a piece of content"), but more compact —
+   this is a form, not a status display. */
 .newrun__task {
   display: flex;
   flex-direction: column;
@@ -250,9 +250,9 @@
   color: var(--fg-2);
 }
 
-/* 校验问题：红色，逐条列出。
-   用列表而不是一句话：环、悬空依赖、重名可能同时存在，
-   拼成一句会难读。 */
+/* Validation issues: red, listed one by one.
+   Use a list instead of a sentence: cycles, dangling dependencies, and duplicate names
+   can exist at the same time, and joining them into one sentence is hard to read. */
 .newrun__problems {
   margin: 0;
   padding: 9px 12px 9px 28px;
@@ -318,8 +318,8 @@
   background: var(--accent);
 }
 
-/* crew 视图上方的工具条，目前只有一个「新建运行」按钮。
-   它和内容区同宽居中，跟树对齐。 */
+/* Toolbar above the crew view, currently containing only a "New Run" button.
+   Same width as the content area and centred, aligning with the tree. */
 .crew-shell__bar {
   display: flex;
   justify-content: flex-end;

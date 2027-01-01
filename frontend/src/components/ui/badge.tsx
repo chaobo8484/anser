@@ -1,5 +1,4 @@
-/* affectui.com free component — MIT license.
-   Installed from the official shadcn registry: https://www.affectui.com/r/badge.json */
+/* affectui.com component (MIT license). https://www.affectui.com/r/badge.json */
 "use client";
 
 import { createElement, type ComponentPropsWithRef, type ReactNode } from "react";

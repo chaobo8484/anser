@@ -10,31 +10,27 @@ import { ComposerBar } from "@/components/assistant-ui/elements/composer";
 import { ThreadFollowupSuggestions } from "@/components/assistant-ui/elements/follow-up-suggestions.aui";
 import { Image as MessageImage } from "@/components/assistant-ui/elements/image";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
-import {
-  Reasoning,
-  ReasoningContent,
-  ReasoningRoot,
-  ReasoningText,
-  ReasoningTrigger,
-} from "@/components/assistant-ui/elements/reasoning.aui";
+import { ErrorState } from "@/components/assistant-ui/elements/error-state";
+import { Reasoning } from "@/components/assistant-ui/elements/reasoning.aui";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
-import {
-  ToolGroupContent,
-  ToolGroupRoot,
-  ToolGroupTrigger,
-} from "@/components/assistant-ui/elements/tool-group.aui";
+import { SessionTimeline } from "@/components/assistant-ui/elements/session-timeline";
+import { WorkspaceBar } from "@/components/assistant-ui/elements/workspace-bar";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
+import { AgentIcon, type AgentIconName } from "@/components/ui/agent-icon";
+import {
+  ChatHistoryQuestionCard,
+  type ChatHistoryQuestion,
+} from "@/chat-question";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import {
-  ActionBarMorePrimitive,
   ActionBarPrimitive,
   AuiIf,
   type AssistantState,
   BranchPickerPrimitive,
   ComposerPrimitive,
-  ErrorPrimitive,
   groupPartByType,
   MessagePrimitive,
   SuggestionPrimitive,
@@ -43,22 +39,20 @@ import {
   type ImageMessagePartComponent,
   type TextMessagePartComponent,
   type ToolCallMessagePartComponent,
+  useAui,
   useAuiState,
 } from "@assistant-ui/react";
 import {
-  ArrowDownIcon,
   ArrowUpIcon,
   AudioLinesIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  ClockIcon,
   CopyIcon,
-  DownloadIcon,
   MicIcon,
   MoreHorizontalIcon,
-  PencilIcon,
   PhoneIcon,
-  RefreshCwIcon,
   TriangleAlertIcon,
   Loader2Icon,
   SquareIcon,
@@ -71,42 +65,15 @@ import {
   useContext,
   useLayoutEffect,
   useRef,
-  useState,
   type ComponentType,
   type FC,
-  type PropsWithChildren,
+  type ReactNode,
 } from "react";
 
 export type ThreadGroupPart = MessagePrimitive.GroupedParts.GroupPart;
 
-const DefaultToolGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = ({
-  group,
-  children,
-}) => {
-  const [open, setOpen] = useState(false);
-
-  return (
-    <ToolGroupRoot
-      variant="ghost"
-      open={open || group.counts.requiresAction > 0}
-      onOpenChange={setOpen}
-    >
-      <ToolGroupTrigger
-        count={group.indices.length}
-        active={group.status.type === "running"}
-      />
-      <ToolGroupContent>{children}</ToolGroupContent>
-    </ToolGroupRoot>
-  );
-};
-
 const shouldShowComposerResume = (s: AssistantState) =>
   !!s.thread.canResume && s.composer.type === "thread" && s.composer.isEmpty;
-
-const reasoningDuration = (timing: ThreadGroupPart["timing"]) =>
-  timing?.completedAt === undefined
-    ? undefined
-    : Math.round((timing.completedAt - timing.startedAt) / 1000);
 
 /**
  * Optional component overrides for the thread. `AssistantMessage` and
@@ -115,7 +82,7 @@ const reasoningDuration = (timing: ThreadGroupPart["timing"]) =>
  * by name (toolkit `render`, `useAssistantDataUI`) take precedence over
  * `ToolFallback`. When `TaskGroup` is set, tool calls that carry a nested
  * conversation and have no registered UI render through it instead of the
- * tool group; without it they render like any other tool call.
+ * tool timeline; without it they render like any other tool call.
  * `ComposerExtra` renders in the composer's action row beside the attach
  * button.
  */
@@ -124,32 +91,22 @@ export type ThreadComponents = {
   Welcome?: ComponentType | undefined;
   Indicator?: ComponentType | undefined;
   ToolFallback?: ToolCallMessagePartComponent | undefined;
-  ToolGroup?:
-    | ComponentType<PropsWithChildren<{ group: ThreadGroupPart }>>
-    | undefined;
-  ReasoningGroup?:
-    | ComponentType<PropsWithChildren<{ group: ThreadGroupPart }>>
-    | undefined;
   TaskGroup?: ComponentType<{ group: ThreadGroupPart }> | undefined;
   ComposerExtra?: ComponentType | undefined;
 };
 
+// Reasoning and tool calls go into the same group, rendered uniformly by SessionTimeline:
+// collapsed it takes one line (e.g. "Thinking + 5 steps"), expanded it shows the reasoning text first,
+// then lists the tool steps. Text still stays as a separate part after the timeline.
 const messageGroupBy = groupPartByType({
-  reasoning: ["group-chainOfThought", "group-reasoning"],
-  "tool-call": ["group-chainOfThought", "group-tool"],
+  reasoning: ["group-tool-timeline"],
+  "tool-call": ["group-tool-timeline"],
   "standalone-tool-call": [],
 });
 
-type ThreadGroupKey =
-  | "group-chainOfThought"
-  | "group-reasoning"
-  | "group-tool"
-  | "group-task";
+type ThreadGroupKey = "group-tool-timeline" | "group-task";
 
-const TASK_GROUP_PATH: readonly ThreadGroupKey[] = [
-  "group-chainOfThought",
-  "group-task",
-];
+const TASK_GROUP_PATH: readonly ThreadGroupKey[] = ["group-task"];
 
 const taskAwareGroupBy = (
   part: Parameters<typeof messageGroupBy>[0],
@@ -167,6 +124,22 @@ const taskAwareGroupBy = (
 export type ThreadProps = {
   components?: ThreadComponents | undefined;
   autoFocus?: boolean | undefined;
+  /** Hides the bottom composer and suggestion area. */
+  hideComposer?: boolean | undefined;
+  /** Content shown when there are no messages; if omitted, keeps the original empty-state layout. */
+  emptyState?: ReactNode | undefined;
+  /** Disables the send button when the model is not selected, even if the composer has content. */
+  sendDisabled?: boolean | undefined;
+  /** Composer placeholder copy; if omitted, keeps the default "Build Crew". */
+  composerPlaceholder?: string | undefined;
+  /** Hides the workspace selector bar above the composer (embedded sidebar scenario). */
+  hideWorkspaceBar?: boolean | undefined;
+  /** Extra content above the composer, at the leftmost of the action row (Crew sidebar's mode switch button). */
+  composerLeading?: ReactNode | undefined;
+  /** Extra area above the composer. */
+  beforeComposer?: ReactNode | undefined;
+  /** Extra area after the message list (agent question cards on the Build page, etc.). */
+  afterMessages?: ReactNode | undefined;
 };
 
 const EMPTY_COMPONENTS: ThreadComponents = {};
@@ -182,11 +155,11 @@ const isNewChatView = (s: AssistantState) =>
 
 // A switched thread that is still fetching its history: skeleton, not welcome.
 //
-// 下面这一组（isHistoryLoadingView / ThreadHistorySkeleton / ThreadWelcome /
-// ThreadMessage / ThreadLoadEarlier / ThreadReplyStatus）目前都没有被渲染：
-// 消息列那个容器按需求清空了，所以它们暂时是死代码。保留而不是删除，
-// 是因为这个仓库还没有任何 commit，删掉就找不回来了；重新接回时只需要
-// 在消息列里把它们放回去。改成 export 让 tsc 的 noUnusedLocals 不再报错。
+// The group below (isHistoryLoadingView / ThreadHistorySkeleton / ThreadWelcome /
+// ThreadMessage / ThreadLoadEarlier / ThreadReplyStatus) is currently not rendered by anything:
+// the message-list container was emptied by request, so they are dead code for now. Kept instead of deleted
+// because this repo has no commits yet and deleted code could not be recovered; to reattach them, just
+// put them back into the message list. Exported so tsc's noUnusedLocals no longer complains.
 export const isHistoryLoadingView = (s: AssistantState) =>
   s.thread.messages.length === 0 &&
   s.thread.isLoading &&
@@ -217,30 +190,82 @@ export const ThreadHistorySkeleton: FC = () => (
 export const Thread: FC<ThreadProps> = ({
   components = EMPTY_COMPONENTS,
   autoFocus = true,
+  hideComposer = false,
+  emptyState,
+  sendDisabled = false,
+  composerPlaceholder,
+  hideWorkspaceBar = false,
+  composerLeading,
+  beforeComposer,
+  afterMessages,
 }) => {
   const isEmpty = useAuiState(isNewChatView);
 
   return (
     <ThreadComponentsContext.Provider value={components}>
-      <ThreadRoot isEmpty={isEmpty} autoFocus={autoFocus} />
+      <ThreadRoot
+        isEmpty={isEmpty}
+        autoFocus={autoFocus}
+        hideComposer={hideComposer}
+        emptyState={emptyState}
+        sendDisabled={sendDisabled}
+        composerPlaceholder={composerPlaceholder}
+        hideWorkspaceBar={hideWorkspaceBar}
+        composerLeading={composerLeading}
+        beforeComposer={beforeComposer}
+        afterMessages={afterMessages}
+      />
     </ThreadComponentsContext.Provider>
   );
 };
 
-const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
+const ThreadRoot: FC<{
+  isEmpty: boolean;
+  autoFocus: boolean;
+  hideComposer: boolean;
+  emptyState?: ReactNode;
+  sendDisabled: boolean;
+  composerPlaceholder?: string;
+  hideWorkspaceBar: boolean;
+  composerLeading?: ReactNode;
+  beforeComposer?: ReactNode;
+  afterMessages?: ReactNode;
+}> = ({
   isEmpty,
   autoFocus,
+  hideComposer,
+  emptyState,
+  sendDisabled,
+  composerPlaceholder,
+  hideWorkspaceBar,
+  composerLeading,
+  beforeComposer,
+  afterMessages,
 }) => {
   return (
     <ThreadPrimitive.Root
       className={cn(
         "aui-root aui-thread-root bg-background @container flex h-full flex-col",
-        // 空态：Viewport 只有内容高度（flex-none），靠这里的居中把它
-        // 放到面板的光学中心。有消息时 Viewport 撑满，这条不生效。
-        isEmpty && "justify-center",
+        // Empty-state marker.
+        //
+        // We **no longer** rely on justify-center actually centering -- Viewport is now
+        // flex-1 filling the space, leaving no extra space to center, so it no longer has any layout effect.
+        // It is kept because chat-shell.css uses `.aui-thread-root.justify-center`
+        // as a selector for "currently in the empty state" (in the empty state the Viewport's vertical clipping must be lifted,
+        // otherwise popups above the composer get clipped).
+        //
+        // In other words: this is a semantic marker, not a layout mechanism. Removing it clips the menu
+        // in half in the empty state. Scenarios with custom empty-state content do not need this marker.
+        isEmpty && !emptyState && "justify-center",
       )}
       style={{
-        ["--thread-max-width" as string]: "44rem",
+        /* Content width. The default 44rem (704px) was set for pages with only one chat column.
+           In this app the Crew and settings pages both use 960px; a narrower conversation page
+           visibly jumps when switching pages, and long messages wrap more easily.
+           Change it to 960px so all three views share the same content width.
+           Note this is an inline style with higher priority than the variable overrides in .chat-shell --
+           so it must be changed here; setting it only in CSS has no effect. */
+        ["--thread-max-width" as string]: "calc(960px * var(--ui-scale))",
         ["--composer-bg" as string]:
           "color-mix(in oklab, var(--color-muted) 30%, transparent)",
         ["--composer-radius" as string]: "1rem",
@@ -252,80 +277,121 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
         data-slot="aui_thread-viewport"
         className={cn(
           "quiet-scrollbar scrollbar-stable overflow-y-auto",
-          // 空态不给 flex-1：Viewport 只有内容高度，Root 的 justify-center
-          // 才能把输入框放到光学中心。上下内边距是那个单独控件周围的呼吸空间。
+          // Empty state and non-empty state are two different layouts.
           //
-          // 有消息时 flex-1 把高度交给 Viewport，由里面那个 min-h-full
-          // 的包裹层把输入框推到底部。
-          isEmpty ? "flex-none pt-6 pb-8" : "min-h-0 flex-1 pt-4",
+          // With messages: flex-1 gives the height to Viewport, and its min-h-full
+          // wrapper pushes the composer to the bottom.
+          //
+          // Empty state: **do not use flex-none + justify-center**. That would vertically center the composer,
+          // but what gets centered is "composer + its height" as a whole -- every extra line the user types
+          // makes the composer taller, and to stay centered its top edge moves up (measured ~11px per line).
+          // While typing, the composer appears to "drift".
+          //
+          // Instead use flex-1 + a fixed-percentage top padding: the composer's top edge is anchored at a
+          // fixed height, and extra lines only grow downward, never moving the position.
+          //
+          // 40vh was derived from "a single-line composer looks roughly centered": with a 822px-high window
+          // the top edge lands around 375px, close to the previous justify-center effect,
+          // but the position no longer changes with content height.
+          isEmpty
+            ? emptyState
+              ? "flex-1"
+              : "flex-1 pt-[40vh] pb-8"
+            : "min-h-0 flex-1 pt-[24px]",
+          hideComposer && !isEmpty && "pb-4",
         )}
       >
-        {/* 决定输入框吸底还是跟在最后一条消息后面的那一列，也是「浮在中间」
-            那个问题的解。
-            
-            只在 footer 上用 sticky bottom-0 只能「钉住」一个本来会离开滚动区
-            的东西。当记录比面板短时根本没有溢出，footer 没有行程，就停在它的
-            自然位置 —— 紧接最后一条消息，面板下方是空白。这就是输入框浮在
-            窗口中间，一条消息和十条消息都一样。
-            
-            min-h-full 让这个包裹层至少和滚动区一样高，上面消息列上的 flex-1
-            吸收多余空间，footer 就被推到底边。当记录确实比面板高时，包裹层
-            长过 min-h-full，flex-1 解析为零，footer 自己的 sticky bottom-0
-            接手 —— 这正好是 sticky 擅长的场景。两种状态是同一份标记，只有
-            多余空间决定哪个效果在起作用。
-            
-            空态两个类都不加：那时 Root 是 justify-center，这个包裹层会把
-            Viewport 撑满高度，把输入框的居中抵消掉。 */}
-        <div className={cn(!isEmpty && "flex min-h-full flex-col")}>
+        {isEmpty && emptyState && hideComposer ? (
+          <div className="flex min-h-full items-center justify-center px-4">
+            {emptyState}
+          </div>
+        ) : (
+        /* The column that decides whether the composer is pinned to the bottom or follows the last message,
+             and also the fix for the "floating in the middle" problem.
+
+            Using only sticky bottom-0 on the footer can only "pin" something that would otherwise leave the scroll area.
+            When the record is shorter than the panel there is no overflow at all, the footer has no travel and stays at its
+            natural position -- right after the last message, with blank space below. That is the composer floating in the
+            middle of the window, whether there is one message or ten.
+
+            min-h-full makes this wrapper at least as tall as the scroll area, and flex-1 on the message column above
+            absorbs the extra space, pushing the footer to the bottom edge. When the record is actually taller than the panel,
+            the wrapper grows beyond min-h-full, flex-1 resolves to zero, and the footer's own sticky bottom-0
+            takes over -- exactly the case sticky is good at. Both states use the same markup; only the available extra space
+            decides which effect is active.
+
+            Add neither class in the empty state: then Root is justify-center, and this wrapper would stretch the
+            Viewport to full height, canceling out the composer centering. */
+        <div className={cn("flex min-h-full flex-col")}>
+          {isEmpty && emptyState ? (
+            /* Custom empty state + composer: empty state centered in the available space, composer stays at the bottom. */
+            <div className="flex flex-1 items-center justify-center px-4">
+              {emptyState}
+            </div>
+          ) : (
           <div
             className={cn(
-              "mx-auto flex w-full flex-col gap-6 px-4",
+              "mx-auto flex w-full flex-col gap-6 px-4 mt-[10px]",
               isEmpty && "justify-center",
               !isEmpty && "flex-1",
             )}
             style={{ maxWidth: "var(--thread-max-width)" }}
           >
-            {/* 空态不渲染任何内容 —— 输入框自己就是空态的提示。
-                之前这里放过欢迎文案，但对话页只有输入框时，
-                多一段说明反而让空态显得拥挤。 */}
+            {/* Empty state renders nothing -- the composer itself is the empty-state hint.
+                Welcome copy used to be here, but with only the composer on the conversation page,
+                an extra explanation made the empty state feel crowded. */}
 
-            {/* 切换会话后仍在拉历史：显示骨架屏。
-                这个保留，否则用户会误以为会话是空的。 */}
+            {/* Still fetching history after switching conversation: show skeleton.
+                Kept because otherwise users might think the conversation is empty. */}
             <AuiIf condition={isHistoryLoadingView}>
               <ThreadHistorySkeleton />
             </AuiIf>
 
             <ThreadLoadEarlier />
 
-            {/* 消息列表。
+            {/* Message list.
              *
-             * 用 children 渲染函数，不用 components prop ——
-             * 官方文档里 `components` 已标记废弃，推荐用 render function。
+             * Use the children render function rather than the components prop --
+             * `components` is deprecated; a render function is recommended instead.
              *
-             * 渲染函数里直接放 <ThreadMessage />：它自己从 context 读
-             * 当前消息的状态（role / 是否编辑中 / 是否语音），
-             * 比在这里内联分支更完整 —— 尤其 isSpoken 那条，
-             * 内联写法很容易漏掉，语音消息就会被当成普通气泡渲染。
+             * Place <ThreadMessage /> directly in the render function: it reads the current message's
+             * state (role / editing / voice) from context itself, which is more complete than
+             * inlining branches here -- especially the isSpoken case, easy to miss inline
+             * and voice messages would then render as normal bubbles.
              *
-             * 消息作用域由 Messages 自动建立，所以 ThreadMessage 内部
-             * 的 useAuiState 读到的就是当前这一条。 */}
+             * Message scope is established automatically by Messages, so useAuiState inside ThreadMessage
+             * reads the current message.
+             *
+             * **Set the font size here so bubbles and replies inherit it together.**
+             * Neither <p> has its own font size (the markdown paragraph style only sets
+             * line height and spacing), so setting it once at this level is enough; no need to change two components.
+             * 15px is half a step above UI body text (14px): conversation is the main reading content,
+             * worth half a step more than the sidebar and settings pages.
+             *
+             * Multiply by --ui-scale so it scales with font-size presets, in sync with the shell. */}
             <div
               data-slot="aui_message_group"
               className="flex flex-col gap-y-6 empty:hidden"
+              style={{ fontSize: 'calc(15px * var(--ui-scale))' }}
             >
               <ThreadPrimitive.Messages>
                 {() => <ThreadMessage />}
               </ThreadPrimitive.Messages>
+              {afterMessages ? (
+                <div className="-mt-4">{afterMessages}</div>
+              ) : null}
               <ThreadReplyStatus />
             </div>
           </div>
+          )}
 
-          {/* 在 Viewport 内部，这是 primitive 自己的约定 —— 也正是输入框能
-              盖住记录而不是待在下方的全部原因。ViewportFooter 的存在是为了
-              量出自己的高度交给 viewport 作为内容内边距，让自动滚动知道有一个
-              吸底的 footer 压在消息列表上。作为 Viewport 的兄弟节点时它只是
-              普通块级元素：记录被 overflow-y-auto 裁掉，永远到不了输入框，
-              阴影、渐隐和 sticky bottom-0 都只是在装饰一道缝隙。 */}
+          {/* Inside the Viewport, as the primitive itself requires -- and exactly why the composer can
+              cover the record instead of sitting below it. ViewportFooter exists to measure its own height
+              and give it to the viewport as content padding, so auto-scroll knows there is a bottom-pinned footer
+              covering the message list. As a sibling of the Viewport it is just a
+              normal block element: the record gets clipped by overflow-y-auto, never reaching the composer,
+              and shadows, fades and sticky bottom-0 merely decorate a gap. */}
+          {!hideComposer && (
           <ThreadPrimitive.ViewportFooter
             className={cn(
               "aui-thread-viewport-footer flex flex-col overflow-visible",
@@ -334,22 +400,29 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
           >
             <div
               className={cn(
-                "mx-auto w-full px-4 pt-2",
-                isEmpty
-                  ? "pb-6"
-                  : "bg-gradient-to-t from-background to-transparent pb-4",
+                "aui-thread-footer-fade mx-auto w-full px-4 pt-2",
+                isEmpty ? "pb-6" : "pb-4",
               )}
               style={{ maxWidth: "var(--thread-max-width)" }}
             >
               <ThreadScrollToBottom />
               <ThreadFollowupSuggestions />
-              <Composer autoFocus={autoFocus} />
+              {beforeComposer}
+              <Composer
+                autoFocus={autoFocus}
+                sendDisabled={sendDisabled}
+                placeholder={composerPlaceholder}
+                hideWorkspaceBar={hideWorkspaceBar}
+                leading={composerLeading}
+              />
               <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
                 <ThreadSuggestions />
               </AuiIf>
             </div>
           </ThreadPrimitive.ViewportFooter>
+          )}
         </div>
+        )}
       </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>
   );
@@ -458,14 +531,19 @@ const SpokenActionBar: FC = () => {
       className="aui-spoken-action-bar text-muted-foreground flex shrink-0 gap-1"
     >
       <ActionBarPrimitive.Copy asChild>
-        <TooltipIconButton tooltip="Copy" className="size-6">
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Copy"
+          className="aui-button-icon size-6 p-1 active:scale-90"
+        >
           <AuiIf condition={(s) => s.message.isCopied}>
             <CheckIcon className="animate-in zoom-in-50 fade-in duration-200 ease-out motion-reduce:animate-none" />
           </AuiIf>
           <AuiIf condition={(s) => !s.message.isCopied}>
             <CopyIcon className="animate-in zoom-in-75 fade-in duration-150 motion-reduce:animate-none" />
           </AuiIf>
-        </TooltipIconButton>
+        </Button>
       </ActionBarPrimitive.Copy>
     </ActionBarPrimitive.Root>
   );
@@ -540,17 +618,19 @@ export const ThreadLoadEarlier: FC = () => {
 };
 
 const ThreadScrollToBottom: FC = () => {
-  return (
-    <ThreadPrimitive.ScrollToBottom asChild>
-      <TooltipIconButton
-        tooltip="Scroll to bottom"
-        variant="outline"
-        className="aui-thread-scroll-to-bottom dark:border-border dark:bg-background dark:hover:bg-accent absolute -top-12 z-10 self-center rounded-full p-4 disabled:invisible"
-      >
-        <ArrowDownIcon />
-      </TooltipIconButton>
-    </ThreadPrimitive.ScrollToBottom>
-  );
+  /* Floating scroll-to-bottom button, removed.
+   *
+   * By default it is `disabled:invisible` -- it only shows when the user scrolls up
+   * and a new message arrives. But on an interface with nothing scrollable, it still occupies
+   * an `absolute -top-12` area, positioned above the composer at dead center by `self-center`, looking like
+   * an abrupt blank space.
+   *
+   * This app's message volume is small (tens per conversation at most), and dragging the scrollbar
+   * or using the keyboard is enough to get to the bottom; not worth keeping a floating button that pops up abruptly.
+   *
+   * Keep this empty component instead of deleting the call site: that position in Thread's layout has
+   * its own ordering, and removing the call would change neighboring elements' top margin calculations. */
+  return null;
 };
 
 export const ThreadWelcome: FC = () => {
@@ -598,67 +678,88 @@ const ThreadSuggestionItem: FC = () => {
 };
 
 /**
- * 输入区。
+ * Composer area.
  *
- * 结构照 assistant-ui 官方的 Composer primitives 文档：
+ * Structure:
  *
- *   Root（form）→ AttachmentDropzone → ComposerBar → Input + Send
+ *   Root (form) -> AttachmentDropzone -> ComposerBar -> Input + Send
  *
- * 三处和默认行为不同：
- *
- * 1. **Input 用 asChild 换成 `<input>`。** 文档里 Input 默认渲染
- *    `<textarea>`（自增高多行），而这里要单行。asChild 让 primitive
- *    的键盘、提交、禁用状态合并到自己的元素上 —— 这是官方推荐的
- *    「用自己的元素接管外观」的方式，比自己维护 value/setText 更完整
- *    （保留 IME、提交模式、粘贴附件这些内建行为）。
- *
- * 2. **外面套 ComposerBar。** 它提供圆角卡片外观和拖拽高亮，
- *    文档的 AttachmentDropzone 段落也是这个用法。
- *
- * 3. **按钮行用原来的 ComposerAction。** 它带语音、停止、Resume，
- *    自己重写会丢掉一部分。
+ * Layout notes:
+ * 1. The composer uses a native textarea input so Shift+Enter newlines, IME
+ *    composition, and auto-sizing work.
+ * 2. ComposerBar supplies the rounded card shell and drag highlight.
+ * 3. ComposerAction keeps the voice, stop, and resume controls.
  */
-const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
+const Composer: FC<{
+  autoFocus: boolean;
+  sendDisabled: boolean;
+  placeholder?: string;
+  hideWorkspaceBar: boolean;
+  leading?: ReactNode;
+}> = ({ autoFocus, sendDisabled, placeholder, hideWorkspaceBar, leading }) => {
+  const inputLabel = placeholder || "构建 Crew";
+  const composerEmpty = useAuiState((s) => s.composer.isEmpty);
   return (
-    <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
+    <ComposerPrimitive.Root
+      className="aui-composer-root relative flex w-full flex-col"
+      onSubmit={(event) => {
+        if (!sendDisabled) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      {/* Workspace bar: attached above the composer card, answering "which directory are we working in this time".
+          Placed here rather than inside ComposerBar because it is the card's "header" --
+          a separate layer from the input area below, visually distinct as its own bar. */}
+      {!hideWorkspaceBar && <WorkspaceBar />}
       <ComposerPrimitive.AttachmentDropzone asChild>
         <ComposerBar className="aui-composer-shell border-transparent dark:border-white/[0.06]">
           <ComposerAttachments />
-          {/* 用 primitive 自己的 textarea，不再 asChild 换成 <input>。
+          {/* Use the primitive's own textarea instead of asChild to `<input>`.
               
-              两个原因：
+              Two reasons:
               
-              1. **Shift+Enter 换行需要多行控件。** 单行 input 物理上
-                 装不下 `\n`，浏览器会直接把换行符吞掉，事件里也读不到。
-                 primitive 内部本来就写了 `if (e.shiftKey) return` ——
-                 即 Shift+Enter 不拦截、交给浏览器插入换行。但它只在
-                 textarea 上才有意义，input 上这行代码等于没写。
+              1. **Shift+Enter newline requires a multi-line control.** A single-line input physically
+                 cannot hold `\n`; the browser swallows the newline and it is unreadable in events.
+                 The primitive already writes `if (e.shiftKey) return` --
+                 meaning Shift+Enter is not intercepted and the browser inserts a newline. But that only makes sense on a
+                 textarea; on an input that line does nothing.
               
-              2. **自动增高由 primitive 自己做。** 它内部用
-                 `react-textarea-autosize`，会量 scrollHeight 并写
-                 style.height，比 CSS 的 `field-sizing: content` 兼容性
-                 更稳（后者要 Chromium 123+）。自己用 asChild 接管会
-                 把这个能力丢掉，等于要手写一遍量高逻辑。
+              2. **Auto-growing is done by the primitive itself.** It uses `react-textarea-autosize`
+                 internally, measuring scrollHeight and writing
+                 style.height, which is more compatible than CSS `field-sizing: content`
+                 (the latter needs Chromium 123+). Taking over with asChild would lose
+                 this ability, requiring a handwritten height-measuring routine.
               
-              submitMode 保持默认的 "enter"：Enter 发送、Shift+Enter 换行，
-              这是聊天输入框的通行约定。 */}
-          <ComposerPrimitive.Input
-            className="aui-composer-input"
-            placeholder="发送消息…"
-            autoFocus={autoFocus}
-            enterKeyHint="send"
-            aria-label="消息输入框"
-            rows={1}
-            spellCheck={false}
-          />
-          <ComposerAction />
+              submitMode keeps the default "enter": Enter sends, Shift+Enter newlines --
+              the standard convention for chat inputs. */}
+          <div className="aui-composer-field">
+            <ComposerPrimitive.Input
+              className="aui-composer-input"
+              placeholder=""
+              autoFocus={autoFocus}
+              enterKeyHint="send"
+              aria-label={inputLabel}
+              rows={1}
+              spellCheck={false}
+            />
+            {composerEmpty ? (
+              <div className="aui-composer-placeholder" aria-hidden="true">
+                {inputLabel}
+              </div>
+            ) : null}
+          </div>
+          <ComposerAction sendDisabled={sendDisabled} leading={leading} />
         </ComposerBar>
       </ComposerPrimitive.AttachmentDropzone>
     </ComposerPrimitive.Root>
   );
 };
 
-const ComposerAction: FC = () => {
+const ComposerAction: FC<{ sendDisabled: boolean; leading?: ReactNode }> = ({
+  sendDisabled,
+  leading,
+}) => {
   const { ComposerExtra } = useContext(ThreadComponentsContext);
   // The stop control only cancels the send while no run it could stop is going.
   const isSending = useAuiState(
@@ -669,8 +770,9 @@ const ComposerAction: FC = () => {
 
   return (
     <div className="aui-composer-action-wrapper relative flex items-center justify-between">
-      {/* 左边只有附件。agent 选择器挪到右边去挨着发送按钮 ——
-          它和「这条消息谁来处理」是同一件事，而附件是另一件事。 */}
+      {leading ? <div className="aui-composer-leading">{leading}</div> : null}
+      {/* Only attachments on the left. The agent picker moved to the right next to the send button --
+          it is about "who handles this message", while attachments are a separate matter. */}
       <ComposerAddAttachment />
       <div className="flex items-center gap-1.5">
         {ComposerExtra ? <ComposerExtra /> : null}
@@ -714,19 +816,34 @@ const ComposerAction: FC = () => {
             !shouldShowComposerResume(s)
           }
         >
-          <ComposerPrimitive.Send asChild>
+          {sendDisabled ? (
             <TooltipIconButton
-              tooltip="发送"
+              tooltip="请先选择模型"
               side="bottom"
               type="button"
               variant="default"
               size="icon"
               className="aui-composer-send size-8 rounded-full"
               aria-label="发送消息"
+              disabled
             >
               <ArrowUpIcon className="aui-composer-send-icon size-[18px]" strokeWidth={2.4} />
             </TooltipIconButton>
-          </ComposerPrimitive.Send>
+          ) : (
+            <ComposerPrimitive.Send asChild>
+              <TooltipIconButton
+                tooltip="发送"
+                side="bottom"
+                type="button"
+                variant="default"
+                size="icon"
+                className="aui-composer-send size-8 rounded-full"
+                aria-label="发送消息"
+              >
+                <ArrowUpIcon className="aui-composer-send-icon size-[18px]" strokeWidth={2.4} />
+              </TooltipIconButton>
+            </ComposerPrimitive.Send>
+          )}
         </AuiIf>
         <AuiIf condition={shouldShowComposerResume}>
           <ComposerPrimitive.Resume asChild>
@@ -768,40 +885,39 @@ const ComposerAction: FC = () => {
 };
 
 const MessageError: FC = () => {
+  const aui = useAui();
+  const error = useAuiState((s) => {
+    const status = s.message.status as
+      | { type?: string; reason?: string; error?: unknown }
+      | undefined;
+    if (status?.type !== "incomplete" || status.reason !== "error") {
+      return undefined;
+    }
+    const raw = status.error;
+    if (typeof raw === "string") return raw;
+    if (
+      raw &&
+      typeof raw === "object" &&
+      "message" in raw &&
+      typeof (raw as { message?: unknown }).message === "string"
+    ) {
+      return (raw as { message: string }).message;
+    }
+    return raw == null ? "An error occurred" : String(raw);
+  });
+  const retrying = useAuiState((s) => s.thread.isRunning);
+  if (!error) return null;
+
   return (
-    <MessagePrimitive.Error>
-      <ErrorPrimitive.Root className="aui-message-error-root group/error border-destructive bg-destructive/10 text-destructive dark:bg-destructive/5 data-[run-state=in-progress]:border-border data-[run-state=in-progress]:bg-muted/40 data-[run-state=in-progress]:text-muted-foreground mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border p-3 text-sm data-[run-state=stale]:border-amber-500/40 data-[run-state=stale]:bg-amber-500/10 data-[run-state=stale]:text-amber-800 dark:text-red-200 dark:data-[run-state=stale]:bg-amber-500/5 dark:data-[run-state=stale]:text-amber-200">
-        <TriangleAlertIcon className="hidden size-4 shrink-0 group-data-[run-state=stale]/error:block" />
-        <Loader2Icon className="hidden size-4 shrink-0 animate-spin group-data-[run-state=in-progress]/error:block motion-reduce:animate-none" />
-        <ErrorPrimitive.Message className="aui-message-error-message line-clamp-2 min-w-0 flex-1" />
-        <ActionBarPrimitive.RefreshRun asChild>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 gap-1.5 disabled:hidden"
-          >
-            <RefreshCwIcon className="size-3.5" />
-            Refresh
-          </Button>
-        </ActionBarPrimitive.RefreshRun>
-        <AuiIf
-          condition={(s) =>
-            s.message.isLast && s.thread.runState === "interrupted"
-          }
-        >
-          <ActionBarPrimitive.Resume asChild>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 gap-1.5 border-amber-500/40 bg-transparent hover:bg-amber-500/15 disabled:hidden dark:border-amber-400/30"
-            >
-              <PlayIcon className="size-3.5" />
-              Resume
-            </Button>
-          </ActionBarPrimitive.Resume>
-        </AuiIf>
-      </ErrorPrimitive.Root>
-    </MessagePrimitive.Error>
+    <ErrorState
+      title="回复失败"
+      detail={error}
+      retrying={retrying}
+      onRetry={() => aui.message.reload()}
+      retryLabel="重试"
+      retryingLabel="重试中"
+      className="aui-message-error-state"
+    />
   );
 };
 
@@ -850,15 +966,47 @@ export const ThreadReplyStatus: FC = () => {
   return null;
 };
 
-const AssistantMessage: FC = () => {
+export const AssistantMessage: FC = () => {
   const {
     Indicator,
     ToolFallback: ToolFallbackComponent = ToolFallback,
-    ToolGroup,
-    ReasoningGroup,
     TaskGroup: TaskGroupComponent,
   } = useContext(ThreadComponentsContext);
   const groupBy = TaskGroupComponent ? taskAwareGroupBy : messageGroupBy;
+  const historyQuestions = useAuiState((s) => {
+    const custom = s.message.metadata.custom as
+      | { questions?: unknown }
+      | undefined;
+    return Array.isArray(custom?.questions)
+      ? (custom.questions as ChatHistoryQuestion[])
+      : undefined;
+  });
+  const messageParts = useAuiState((s) => s.message.parts);
+  /* Records of history/live questions follow the "tool timeline".
+   *
+   * The question step in the timeline marks where the question was asked; if question cards were placed at the
+   * end of the whole reply as before, they would land below the answer body and read like a separate matter.
+   * Find the last part belonging to the timeline and render the question card right after that timeline group. */
+  let lastTimelinePart = -1;
+  for (let i = 0; i < messageParts.length; i++) {
+    const type = messageParts[i]?.type;
+    if (type === "reasoning" || type === "tool-call") {
+      lastTimelinePart = i;
+    }
+  }
+  const hasTimeline = lastTimelinePart >= 0;
+  const historyQuestionsNode =
+    historyQuestions && historyQuestions.length > 0 ? (
+      <div className="chat-history-questions">
+        {historyQuestions.map((q, index) => (
+          <ChatHistoryQuestionCard
+            key={q.id ?? `history-question-${index}`}
+            question={q}
+            live={q.live === true}
+          />
+        ))}
+      </div>
+    ) : null;
 
   const ACTION_BAR_PT = "pt-1.5";
   // Keep the action bar inside the contained root's paint box, then cancel its reserved space in flow.
@@ -872,43 +1020,31 @@ const AssistantMessage: FC = () => {
     >
       <div
         data-slot="aui_assistant-message-content"
-        className="text-foreground px-2 leading-relaxed wrap-break-word"
+        /* No px-2 here (the original had it).
+         *
+         * User bubbles already dropped left/right padding and rely on the outer container's px-4.
+         * Keeping 8px here would make assistant replies indented relative to user bubbles --
+         * the two messages' text left edges would not align, giving a slight misalignment when reading.
+         *
+         * Keep leading-relaxed: assistant replies may have several paragraphs, and looser line spacing reads better. */
+        className="text-foreground leading-relaxed wrap-break-word"
       >
         <MessagePrimitive.GroupedParts groupBy={groupBy}>
           {({ part, children }) => {
             switch (part.type) {
-              case "group-chainOfThought":
-                return <div data-slot="aui_chain-of-thought">{children}</div>;
+              case "group-tool-timeline":
+                return (
+                  <>
+                    <SessionTimeline indices={part.indices} />
+                    {hasTimeline && part.indices.includes(lastTimelinePart)
+                      ? historyQuestionsNode
+                      : null}
+                  </>
+                );
               case "group-task":
                 return TaskGroupComponent ? (
                   <TaskGroupComponent group={part} />
                 ) : null;
-              case "group-tool":
-                if (ToolGroup) {
-                  return <ToolGroup group={part}>{children}</ToolGroup>;
-                }
-                return (
-                  <DefaultToolGroup group={part}>{children}</DefaultToolGroup>
-                );
-              case "group-reasoning": {
-                if (ReasoningGroup) {
-                  return (
-                    <ReasoningGroup group={part}>{children}</ReasoningGroup>
-                  );
-                }
-                const running = part.status.type === "running";
-                return (
-                  <ReasoningRoot streaming={running}>
-                    <ReasoningTrigger
-                      active={running}
-                      duration={reasoningDuration(part.timing)}
-                    />
-                    <ReasoningContent aria-busy={running}>
-                      <ReasoningText>{children}</ReasoningText>
-                    </ReasoningContent>
-                  </ReasoningRoot>
-                );
-              }
               case "text":
                 return <MarkdownText />;
               case "reasoning":
@@ -946,6 +1082,7 @@ const AssistantMessage: FC = () => {
             }
           }}
         </MessagePrimitive.GroupedParts>
+        {!hasTimeline ? historyQuestionsNode : null}
         <MessageError />
       </div>
 
@@ -960,22 +1097,85 @@ const AssistantMessage: FC = () => {
   );
 };
 
+const SOURCE_AGENT_META: Record<string, { label: string; icon: AgentIconName }> = {
+  opencode: { label: "OpenCode", icon: "opencode" },
+  claudecode: { label: "Claude Code", icon: "claudecode" },
+  codex: { label: "Codex", icon: "codex" },
+};
+
+/** Model ids often carry a provider prefix (opencode/deepseek-v4.1-flash-free);
+ * only show the model itself at the end of the line so the prefix doesn't eat the 220px menu. */
+function sourceModelName(model: string): string {
+  const tail = model.trim().split("/").filter(Boolean).pop();
+  return tail ?? "";
+}
+
+const SOURCE_TIME_FORMAT = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
+function sourceTimeLabel(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return SOURCE_TIME_FORMAT.format(date);
+}
+
 const AssistantActionBar: FC = () => {
+  const sourceAgent = useAuiState((s) => {
+    const value = s.message.metadata.custom.sourceAgent;
+    return typeof value === "string" ? value.trim() : "";
+  });
+  const sourceModel = useAuiState((s) => {
+    const value = s.message.metadata.custom.sourceModel;
+    return typeof value === "string" ? value.trim() : "";
+  });
+  const sourceTime = useAuiState((s) => {
+    const value = s.message.metadata.custom.sourceTime;
+    return typeof value === "number" ? value : 0;
+  });
+  const linesAdded = useAuiState((s) => {
+    const value = s.message.metadata.custom.linesAdded;
+    return typeof value === "number" ? value : 0;
+  });
+  const linesRemoved = useAuiState((s) => {
+    const value = s.message.metadata.custom.linesRemoved;
+    return typeof value === "number" ? value : 0;
+  });
+  const hasDiffStats = linesAdded > 0 || linesRemoved > 0;
+  const sourceMeta = SOURCE_AGENT_META[sourceAgent.toLowerCase()];
+  const agentLabel = sourceMeta?.label ?? sourceAgent;
+  const modelLabel = sourceModelName(sourceModel);
+  const timeLabel = sourceTimeLabel(sourceTime);
+  const sourceLabel = [agentLabel, modelLabel].filter(Boolean).join(" · ");
+  const sourceTooltip = [sourceLabel, timeLabel].filter(Boolean).join(" · ");
+
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
-      autohide="not-last"
+      autohide="never"
       className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200 motion-reduce:animate-none"
     >
       <ActionBarPrimitive.Copy asChild>
-        <TooltipIconButton tooltip="Copy">
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Copy"
+          className="aui-button-icon size-6 p-1 active:scale-90"
+        >
           <AuiIf condition={(s) => s.message.isCopied}>
             <CheckIcon className="animate-in zoom-in-50 fade-in duration-200 ease-out motion-reduce:animate-none" />
           </AuiIf>
           <AuiIf condition={(s) => !s.message.isCopied}>
             <CopyIcon className="animate-in zoom-in-75 fade-in duration-150 motion-reduce:animate-none" />
           </AuiIf>
-        </TooltipIconButton>
+        </Button>
       </ActionBarPrimitive.Copy>
       <AuiIf condition={(s) => s.thread.capabilities.feedback}>
         <ActionBarPrimitive.FeedbackPositive asChild>
@@ -995,34 +1195,81 @@ const AssistantActionBar: FC = () => {
           </TooltipIconButton>
         </ActionBarPrimitive.FeedbackNegative>
       </AuiIf>
-      <ActionBarPrimitive.Reload asChild>
-        <TooltipIconButton tooltip="Refresh">
-          <RefreshCwIcon />
-        </TooltipIconButton>
-      </ActionBarPrimitive.Reload>
-      <ActionBarMorePrimitive.Root>
-        <ActionBarMorePrimitive.Trigger asChild>
-          <TooltipIconButton
-            tooltip="More"
-            className="data-[state=open]:bg-accent"
+      <PopoverPrimitive.Root>
+        <PopoverPrimitive.Trigger
+          openOnHover
+          delay={350}
+          closeDelay={80}
+          render={
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={
+                sourceTooltip
+                  ? `来自于 ${sourceTooltip}，查看来源`
+                  : "查看回答来源"
+              }
+              className="aui-button-icon size-6 p-1 active:scale-90 data-[state=open]:bg-accent data-[popup-open]:bg-accent"
+            >
+              {sourceMeta ? (
+                <AgentIcon name={sourceMeta.icon} size={14} />
+              ) : (
+                <MoreHorizontalIcon />
+              )}
+            </Button>
+          }
+        />
+        <PopoverPrimitive.Portal>
+          <PopoverPrimitive.Positioner
+            side="bottom"
+            align="start"
+            sideOffset={6}
+            className="isolate z-50"
           >
-            <MoreHorizontalIcon />
-          </TooltipIconButton>
-        </ActionBarMorePrimitive.Trigger>
-        <ActionBarMorePrimitive.Content
-          side="bottom"
-          align="start"
-          sideOffset={6}
-          className="aui-action-bar-more-content bg-popover text-popover-foreground data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:animate-in data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=closed]:animate-out data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-50 min-w-[8rem] overflow-hidden rounded-xl border p-1.5 motion-reduce:data-[state=closed]:animate-none motion-reduce:data-[state=open]:animate-none"
+            <PopoverPrimitive.Popup
+              data-slot="aui-message-source-tooltip"
+              className="bg-popover text-popover-foreground data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 origin-(--transform-origin) z-50 max-w-80 min-w-52 rounded-lg border p-2 shadow-lg outline-none motion-reduce:data-open:animate-none motion-reduce:data-closed:animate-none"
+            >
+              <div
+                data-slot="aui-message-source"
+                className="flex items-start gap-2 text-sm"
+              >
+                {sourceMeta ? (
+                  <AgentIcon
+                    name={sourceMeta.icon}
+                    size={16}
+                    className="mt-0.5 shrink-0"
+                  />
+                ) : null}
+                <div className="min-w-0 flex-1">
+                  <div className="text-muted-foreground text-[11px] leading-4">
+                    来自于
+                  </div>
+                  <div className="text-foreground truncate font-medium">
+                    {agentLabel || "未知 Agent"}
+                  </div>
+                  <div className="text-muted-foreground truncate text-xs">
+                    {modelLabel || "未知模型"}
+                  </div>
+                  <div className="text-muted-foreground mt-1 flex items-center gap-1 text-[11px] leading-4 tabular-nums">
+                    <ClockIcon className="size-3 shrink-0" aria-hidden="true" />
+                    <span>{timeLabel || "未知时间"}</span>
+                  </div>
+                </div>
+              </div>
+            </PopoverPrimitive.Popup>
+          </PopoverPrimitive.Positioner>
+        </PopoverPrimitive.Portal>
+      </PopoverPrimitive.Root>
+      {hasDiffStats ? (
+        <span
+          className="aui-message-diff-stat"
+          title={`本次回答新增 ${linesAdded} 行，删除 ${linesRemoved} 行`}
         >
-          <ActionBarPrimitive.ExportMarkdown asChild>
-            <ActionBarMorePrimitive.Item className="aui-action-bar-more-item hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none">
-              <DownloadIcon className="size-4" />
-              Export as Markdown
-            </ActionBarMorePrimitive.Item>
-          </ActionBarPrimitive.ExportMarkdown>
-        </ActionBarMorePrimitive.Content>
-      </ActionBarMorePrimitive.Root>
+          <span className="aui-message-diff-stat__added">+{linesAdded}</span>
+          <span className="aui-message-diff-stat__removed">-{linesRemoved}</span>
+        </span>
+      ) : null}
     </ActionBarPrimitive.Root>
   );
 };
@@ -1061,49 +1308,55 @@ const UserMessage: FC = () => {
   return (
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"
-      /* 布局用 flex 而不是 grid。
+      /* Layout uses flex rather than grid.
        *
-       * registry 原本是 `grid grid-cols-[minmax(72px,1fr)_auto]`，
-       * 第二列 `auto` 会按「最窄可行宽度」计算 —— 配合
-       * `wrap-break-word`，两三个中文字的气泡会被压成一条竖线。
+       * The default was `grid grid-cols-[minmax(72px,1fr)_auto]`;
+       * an `auto` second column computes at its "narrowest workable width" -- together with
+       * `wrap-break-word`, a bubble with two or three Chinese characters gets squeezed into a vertical line.
        *
-       * flex 没有这个问题：`justify-end` 把气泡推到右侧，
-       * 气泡宽度由 `w-fit` 按内容决定，`max-w` 限制上限。
-       * 附件和分支选择器用 `w-full` 各自占一行。 */
-      className="fade-in slide-in-from-bottom-1 animate-in flex flex-col items-end gap-y-2 px-2 duration-150 motion-reduce:animate-none"
+       * flex has no such problem: `justify-end` pushes the bubble right,
+       * bubble width is content-driven via `w-fit`, and `max-w` caps it.
+       *
+       * **No left/right padding** (the default had `px-2`).
+       * The outer message container already has `px-4`, so adding 8px here would inset the bubble 8px
+       * relative to the composer -- their right edges would not align, making the bubble look like it floats left.
+       * Alignment is the most noticeable detail in interfaces like this, so zero it out here
+       * so the bubble and composer share the same right boundary. */
+      className="fade-in slide-in-from-bottom-1 animate-in flex flex-col items-end gap-y-2 duration-150 motion-reduce:animate-none"
       data-role="user"
     >
       <UserMessageAttachments />
 
       <div className="aui-user-message-content-wrapper relative min-w-0 max-w-[85%] self-end">
-        {/* 用户气泡。
+        {/* User bubble.
          *
-         * 原来用的是 registry 默认值，在这个界面里有三个问题：
+         * The shape is a **solid blue rounded rectangle with white text**.
          *
-         * 1. **背景是 `bg-muted`，映射到 --panel（纯白）**，而页面底色
-         *    也是白的，气泡完全看不出边界。改用 --pill（浅灰）——
-         *    项目里「比页面稍深一层」的语义，侧边栏悬停态用的也是它。
+         * Measured from the reference image: bubble 211x56, fill #3667DE, pure white text, top-left arc
+         * vertical span 18px (a pill would be 28px) -- so it is a rounded rectangle, radius about
+         * 0.32 times the height. Converted to the 32px height here, radius ~10px,
+         * exactly the value of --bubble-radius.
          *
-         * 2. **`py-2` 在中文上偏松**。中文字形高度比拉丁字母小，
-         *    同样的 padding 会让气泡上下很空。改成 py-1.5。
+         * Why solid blue instead of light gray: a light-gray bubble barely shows its edge on a light page,
+         * relying only on shade to say "what I said". Solid blue is a clear accent color,
+         * instantly distinguishing each side -- the cost is high visual weight, so it is used only for
+         * user bubbles while assistant replies stay uncolored.
          *
-         * 3. **气泡被压成一条竖线、还被拉高**。两个原因：
-         *    a. 外层原本是 grid，第二列 `auto` 按「最窄可行宽度」算，
-         *       配合 `wrap-break-word` 会把「你好」拆成两行；
-         *    b. 外层是 flex 列，`align-items` 默认 stretch 会把气泡
-         *       拉满交叉轴高度 —— 所以气泡比文字高出 40px。
-         *    换成 flex + `self-end`（不拉伸、靠右）+ `w-fit`（按内容定宽）。
+         * Text color is `text-white` rather than text-foreground: the latter is light gray in dark
+         * theme and has insufficient contrast on blue.
          *
-         * 圆角保持和输入框一致（--composer-radius），两者是同一类
-         * 「圆角卡片」，视觉上应该是一家人。 */}
-        <div className="aui-user-message-content peer bg-[var(--pill)] text-foreground rounded-(--composer-radius) px-3.5 py-1.5 empty:hidden w-fit [overflow-wrap:anywhere]">
+         * Padding stays px-3.5 / py-1.5 (14px / 6px) -- Chinese glyphs are structurally
+         * shorter than Latin letters, so more vertical padding would look empty. */}
+        <div className="aui-user-message-content peer bg-[#3667DE] text-white rounded-(--bubble-radius) px-3.5 py-1.5 empty:hidden w-fit [overflow-wrap:anywhere]">
           <MessagePrimitive.Parts
             components={{ File: UserFilePart, Image: UserImagePart }}
           />
         </div>
-        <div className="aui-user-action-bar-wrapper absolute start-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 peer-empty:hidden rtl:translate-x-full">
-          <UserActionBar />
-        </div>
+        {/* There used to be an edit button floating on the left of the bubble (UserActionBar).
+            Removed: it is hidden by default (only on hover / last message),
+            but it occupies an absolutely positioned area -- leaving an extra 8px gap at the bubble's left edge,
+            asymmetric with the padding on the right.
+            Editing is still reachable through other entries in the message action bar. */}
       </div>
 
       <BranchPicker
@@ -1111,22 +1364,6 @@ const UserMessage: FC = () => {
         className="w-full -me-1 justify-end"
       />
     </MessagePrimitive.Root>
-  );
-};
-
-const UserActionBar: FC = () => {
-  return (
-    <ActionBarPrimitive.Root
-      hideWhenRunning
-      autohide="not-last"
-      className="aui-user-action-bar-root flex flex-col items-end"
-    >
-      <ActionBarPrimitive.Edit asChild>
-        <TooltipIconButton tooltip="Edit" className="aui-user-action-edit">
-          <PencilIcon />
-        </TooltipIconButton>
-      </ActionBarPrimitive.Edit>
-    </ActionBarPrimitive.Root>
   );
 };
 

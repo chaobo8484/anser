@@ -2,25 +2,39 @@ package main
 
 import "github.com/wailsapp/wails/v3/pkg/application"
 
-// appRef 是全局的应用句柄，供后台 goroutine 发事件用。
+// appRef is the global application handle used by background goroutines to emit events.
 //
-// 为什么需要它：ChatService.Send 里的流式循环跑在独立 goroutine 中，
-// 那里拿不到 *application.App（服务实例是 main() 里 new 出来交给 Wails 的）。
-// 在 main() 里把 app 存进来，是 Wails v3 里后台推事件的常规做法。
+// Why it is needed: the streaming loop in ChatService.Send runs in its own goroutine,
+// where *application.App is not available (the service instance is created in main()
+// and handed to Wails). Storing app here from main() is the standard way to emit
+// events from the background in Wails v3.
 var appRef *application.App
 
-// gateway 是全局的 HTTP 网关句柄。
+// gateway is the global HTTP gateway handle.
 //
-// 存在这里是为了让 main() 能在退出时关掉它，以及让前端能查到
-// 地址（通过 CrewService 的方法）。为 nil 表示没启动。
+// It lives here so main() can shut it down on exit, and so the frontend can query
+// the address (through a CrewService method). nil means it was not started.
 var gateway *Gateway
 
-// emitChatEvent 向前端广播一个事件。
-// 事件名与前端 chat-runtime.ts 里的常量一一对应。
+// eventSink is a test double.
+//
+// The key metric for streaming is "when does each delta leave the Go process", which
+// can only be observed at emitChatEvent -- tests have no Wails app, appRef is nil, and
+// events would be silently dropped. An overridable sink lets tests timestamp every delta.
+//
+// In production this is always nil, and Wails broadcasts directly.
+var eventSink func(name string, data any)
+
+// emitChatEvent broadcasts an event to the frontend.
+// Event names correspond one-to-one with constants in the frontend chat-runtime.ts.
 func emitChatEvent(name string, data any) {
+	if eventSink != nil {
+		eventSink(name, data)
+		return
+	}
 	if appRef == nil {
 		return
 	}
-	// Emit 返回的是「是否被 hook 取消」，这里不关心。
+	// Emit returns whether a hook cancelled the event; we do not care here.
 	appRef.Event.Emit(name, data)
 }

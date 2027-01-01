@@ -7,34 +7,35 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
-// 这一层是给「新建运行」界面用的。
+// This layer is for the "new run" UI.
 //
-// 和 crewservice.go 的区别：那里是「怎么跑」，这里是「跑之前需要知道
-// 什么」。分开是因为前者是执行语义（DAG、worktree、验证），后者是
-// 界面需要的事实（当前目录是 git 吗、有哪些模型可用、这个请求合法吗）。
-// 混在一起会让两边都变难读。
+// Difference from crewservice.go: that file covers "how to run"; here is "what you need
+// to know before running". Split because the former is execution semantics (DAG, worktree, verification)
+// while the latter is facts the UI needs (is the current dir git, which models are available, is this request valid).
+// Mixing them would make both harder to read.
 
-// RunEnv 是新建运行界面需要知道的环境事实。
+// RunEnv holds environment facts the new-run UI needs.
 type RunEnv struct {
-	// Dir 是当前工作目录。
+	// Dir is the current working directory.
 	Dir string
-	// IsGit 表示能不能用 worktree 隔离。
+	// IsGit reports whether worktree isolation can be used.
 	IsGit bool
-	// HasCommit 表示仓库有提交。刚 git init 的仓库没有，
-	// 那时会退化成普通目录拷贝（见 canUseWorktree）。
+	// HasCommit reports whether the repo has commits. A freshly git init'ed repo does not;
+	// it then falls back to copying a plain directory (see canUseWorktree).
 	HasCommit bool
-	// Branch 是当前分支名，非 git 或 detached 时为空。
+	// Branch is the current branch name; empty for non-git or detached HEAD.
 	Branch string
-	// Dirty 表示有未提交改动。
+	// Dirty indicates uncommitted changes.
 	//
-	// 不影响能不能跑（每个节点有自己的 worktree），但值得提示：
-	// 最后「接受」时会要求工作区干净。
+	// Does not affect whether it can run (each node has its own worktree), but worth warning:
+	// "Accept" at the end requires a clean worktree.
 	Dirty bool
 }
 
-// Env 返回当前工作目录的环境事实。
+// Env returns environment facts for the current working directory.
 func (c *CrewService) Env() RunEnv {
 	root := c.repoRoot
 	env := RunEnv{Dir: root}
@@ -54,10 +55,10 @@ func (c *CrewService) Env() RunEnv {
 	return env
 }
 
-// SetWorkDir 切换 crew 的工作目录。
+// SetWorkDir switches the crew's working directory.
 //
-// 为什么要能切：crew 要跑在用户的**项目**里，而不是 Anser 自己的
-// 安装目录。默认用启动目录只适合开发调试。
+// Why allow switching: the crew must run in the user's **project**, not Anser's
+// install directory. Using the launch directory by default is only suitable for development/debugging.
 func (c *CrewService) SetWorkDir(dir string) error {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -74,27 +75,50 @@ func (c *CrewService) SetWorkDir(dir string) error {
 	c.mu.Lock()
 	c.repoRoot = abs
 	c.mu.Unlock()
+
+	// After switching workspaces, wait briefly for the UI to settle, then recover the project's last interrupted Tickets.
+	if c.store != nil {
+		time.AfterFunc(crewRecoveryDelay, func() {
+			c.recoverInterruptedTicketsForRoot(abs)
+		})
+	}
+
+	/* Remember this choice.
+	 *
+	 * Only write after the setting succeeds: a missing directory returns above, so an
+	 * invalid path is never stored.
+	 *
+	 * Why not check "is it Anser itself": any directory is allowed here
+	 * (the user may simply want to try elsewhere); the real block is in PlanAndStart --
+	 * that is the moment of "acting inside it", and the only moment a block is needed. */
+	crewSettingsMu.Lock()
+	st := loadCrewSettings()
+	st.WorkDir = abs
+	saveCrewSettings(st)
+	crewSettingsMu.Unlock()
+	c.gcProjectStorage(abs)
 	return nil
 }
 
-// ModelOption 是可选模型的一条记录。
+// ModelOption is one selectable model record.
 type ModelOption struct {
-	// ID 是传给 adapter 的完整标识，比如 "opencode/deepseek-v4.1-flash-free"。
+	// ID is the full identifier passed to the adapter, e.g. "opencode/deepseek-v4.1-flash-free".
 	ID string `json:"id"`
-	// Label 是给人看的名字。
+	// Label is the display name.
 	Label string `json:"label"`
-	// Free 表示不花钱。
+	// Free means it costs nothing.
 	Free bool `json:"free"`
 }
 
-// Models 返回本机可用的模型列表。
+// Models returns the locally available model list.
 //
-// 通过 `opencode models` 查询而不是写死：装了哪些 provider 因机器而异，
-// 写死的列表在别的机器上会直接报错（这正是 modelForRole 不硬编码
-// 模型名的原因）。
+// Queried via `opencode models` instead of hardcoded: installed providers differ per machine,
+// and a hardcoded list errors on other machines (which is why modelForRole does not hardcode
+// model names).
 func (c *CrewService) Models() []ModelOption {
 	bin := resolveOpenCodeBinary()
 	cmd := exec.Command(bin, "models")
+	hideWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil
@@ -107,7 +131,7 @@ func (c *CrewService) Models() []ModelOption {
 		if id == "" || strings.Contains(id, " ") || seen[id] {
 			continue
 		}
-		// 只收带 provider 前缀的（形如 provider/model）。
+		// Only accept ones with a provider prefix (like provider/model).
 		if !strings.Contains(id, "/") {
 			continue
 		}
@@ -119,7 +143,7 @@ func (c *CrewService) Models() []ModelOption {
 		})
 	}
 
-	// 免费排前面：默认应该是不花钱的选择。
+	// Free first: the default should be a no-cost choice.
 	sort.SliceStable(opts, func(i, j int) bool {
 		if opts[i].Free != opts[j].Free {
 			return opts[i].Free
@@ -129,10 +153,10 @@ func (c *CrewService) Models() []ModelOption {
 	return opts
 }
 
-// modelLabel 从模型 ID 提炼一个短标签。
+// modelLabel extracts a short label from a model ID.
 //
-// 完整 ID 形如 "magpie/trae-cn/deepseek-v4.1-flash-max"，
-// 取最后一段做标签，provider 放在提示里。
+// Full ID looks like "magpie/trae-cn/deepseek-v4.1-flash-max";
+// take the last segment as the label and put the provider in the tooltip.
 func modelLabel(id string) string {
 	parts := strings.Split(id, "/")
 	if len(parts) == 0 {
@@ -141,14 +165,14 @@ func modelLabel(id string) string {
 	return parts[len(parts)-1]
 }
 
-// ValidateRun 在启动前检查请求是否合法。
+// ValidateRun checks the request before starting.
 //
-// 为什么不在 Start 里做：Start 已经返回 error 了，但那些错误是
-// 「跑起来之后才发现」（比如任务图有环）。界面需要在**点击之前**
-// 就告诉用户哪里不对，否则用户要等一次失败才知道。
+// Why not inside Start: Start already returns error, but those errors are
+// "discovered after running" (e.g. a cycle in the task graph). The UI needs to tell
+// the user what is wrong **before the click**, otherwise they must wait for a failure to find out.
 //
-// 这里的检查是 Start 的前置子集，不是替代：Start 仍然自己做检查，
-// 因为它是公开 API，不能依赖调用方先调过 ValidateRun。
+// These checks are a prerequisite subset of Start, not a replacement: Start still checks
+// itself because it is a public API and cannot rely on callers having called ValidateRun first.
 func (c *CrewService) ValidateRun(req StartRequest) []string {
 	var problems []string
 
@@ -156,11 +180,11 @@ func (c *CrewService) ValidateRun(req StartRequest) []string {
 		problems = append(problems, "目标不能为空")
 	}
 	if len(req.Tasks) == 0 {
-		// 空任务列表是合法的：Start 会退化成单节点。
+		// An empty task list is valid: Start falls back to a single node.
 		return problems
 	}
 
-	// 任务名唯一且非空 —— 依赖是按名字声明的，重名会让图建不起来。
+	// Task names must be unique and non-empty -- dependencies are declared by name, and duplicates would break the graph.
 	names := map[string]int{}
 	for i, t := range req.Tasks {
 		if strings.TrimSpace(t.Name) == "" {
@@ -175,7 +199,7 @@ func (c *CrewService) ValidateRun(req StartRequest) []string {
 		}
 	}
 
-	// 依赖必须存在，且不能依赖自己。
+	// Dependencies must exist and cannot depend on themselves.
 	for _, t := range req.Tasks {
 		for _, dep := range t.DependsOn {
 			if dep == t.Name {
@@ -188,7 +212,7 @@ func (c *CrewService) ValidateRun(req StartRequest) []string {
 		}
 	}
 
-	// 环检测：用 Start 里的同一套逻辑，保证两边判断一致。
+	// Cycle detection: reuse the same logic as Start so both sides agree.
 	if len(problems) == 0 {
 		ids := make([]string, len(req.Tasks))
 		for i := range req.Tasks {
