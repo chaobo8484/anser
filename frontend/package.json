@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^4.0.134",
+    "@ai-sdk/openai": "^4.0.145",
     "@assistant-ui/ai-sdk": "^0.0.21",
     "@assistant-ui/react": "^0.15.40",
     "@assistant-ui/react-markdown": "^0.14.27",
