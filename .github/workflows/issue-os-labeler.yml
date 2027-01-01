@@ -19,7 +19,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Reconcile OS labels from issue form
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
