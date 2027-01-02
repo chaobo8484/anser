@@ -17,10 +17,11 @@ Guidance for AI coding agents working in the Anser repository.
 3. **PR creation is limited to collaborators.** Community users submit issues; maintainers may change this policy later. Do not change repository permissions or rulesets unless explicitly asked.
 4. **Fill the PR template** (`.github/pull_request_template.md`) and keep issue templates (`.github/ISSUE_TEMPLATE/`) accurate when forms change.
 5. **Never commit generated or local-only artifacts:** `frontend/dist`, `frontend/node_modules`, `bin`, `.anser`, `.task`, `anser.exe`, `.cleanup-backup`, or OS/editor files.
-6. **Keep Crew and Build production sources** even though many Crew/Build test files were intentionally removed. Do not re-add the old Crew/Build test suite unless asked.
-7. **Do not weaken security boundaries** around web proxy/cookies, iframe isolation, terminal execution, or agent permissions. Explain security-sensitive changes in the PR.
-8. **Prefer small, scoped changes** and follow existing patterns rather than adding new frameworks or abstractions.
-9. **Documentation:** keep `README.md`, `.github/CONTRIBUTING.md`, and this file in sync with build commands and repository rules.
+6. **Crew and Build frontend pages are local-only for now.** `frontend/src/chat/`, `frontend/src/crew/`, `frontend/src/components/assistant-ui/`, `frontend/src/intelligent-ui/`, `frontend/src/hooks/`, their related styles/components, and the paths listed in `.gitignore` must stay untracked until explicitly asked to publish them. Keep their Go backend sources; do not delete local-only files.
+7. **Keep Crew and Build production sources** even though many Crew/Build test files were intentionally removed. Do not re-add the old Crew/Build test suite unless asked.
+8. **Do not weaken security boundaries** around web proxy/cookies, iframe isolation, terminal execution, or agent permissions. Explain security-sensitive changes in the PR.
+9. **Prefer small, scoped changes** and follow existing patterns rather than adding new frameworks or abstractions.
+10. **Documentation:** keep `README.md`, `.github/CONTRIBUTING.md`, and this file in sync with build commands and repository rules.
 
 ## Commands
 
@@ -70,28 +71,29 @@ CI (`.github/workflows/ci.yml`) runs frontend typecheck/build, `go build .`, `go
 
 ### Canvas
 
-- Canvas base zoom is `CANVAS_BASE_ZOOM = 0.62`; new nodes default to `DEFAULT_OBJECT_SCALE = 1 / CANVAS_BASE_ZOOM`. Keep camera/grid math consistent with `CanvasPage.tsx`.
-- Canvas settings are centralized in `frontend/src/canvas-settings.ts` using localStorage keys + custom events. Add new settings there and listen in `CanvasPage.tsx`; do not scatter new localStorage access.
-- Use the Chinese term “使用” (not “操作”) in canvas copy. UI copy lives in `frontend/src/ui-copy.ts`; support both `zh` and `en`.
+- Canvas base zoom is `CANVAS_BASE_ZOOM = 0.62`; new nodes default to `DEFAULT_OBJECT_SCALE = 1 / CANVAS_BASE_ZOOM`. Keep camera/grid math consistent with `frontend/src/canvas/CanvasPage.tsx`.
+- Canvas settings are centralized in `frontend/src/canvas/canvas-settings.ts` using localStorage keys + custom events. Add new settings there and listen in `frontend/src/canvas/CanvasPage.tsx`; do not scatter new localStorage access.
+- Use the Chinese term “使用” (not “操作”) in canvas copy. UI copy lives in `frontend/src/shared/ui-copy.ts`; support both `zh` and `en`.
 - **Web nodes:** remain iframe + Go local proxy. Do not introduce native WebView embedding. DevTools must be official Edge/Chromium attached to the selected page and close with the node. Only the interactive web node accepts input in its address bar.
-- **Web sleep:** keep iframe DOM mounted; never unload/reload sleeping pages. Preserve LRU warm nodes and freeze/resume behavior in `CanvasWebNode`.
+- **Web sleep:** keep iframe DOM mounted; never unload/reload sleeping pages. Preserve LRU warm nodes and freeze/resume behavior in `frontend/src/canvas/CanvasWebNode.tsx`.
 - **Web proxy:** Windows default is real-origin MITM proxy; keep `ProxyBase() === "mitm"` handling in sync. Do not reintroduce synchronous XHR cookie bridge (causes recursion/hangs on some sites).
 - **Chrome login sync:** experimental; manual button click only, no automatic sync. Domain filter UI was intentionally removed.
 - **Terminal:** xterm.js + PTY; URLs in output open web nodes in the current canvas/workspace.
-- **Text editing:** Markdown <-> contentEditable conversion lives in `canvas-editor-markdown.tsx`; formatting commands must preserve the original text selection offsets.
+- **Text editing:** Markdown <-> contentEditable conversion lives in `frontend/src/canvas/canvas-editor-markdown.tsx`; formatting commands must preserve the original text selection offsets.
 - **High-DPI:** preserve `devicePixelRatio` handling (clamp DPR to 3) for canvas crispness and image retention.
 - **Sidebar/top tabs:** sidebar defaults to collapsed top-tab `.seg` layout. `.seg-menu` keeps a fixed width equal to the widest settings category label and centers on the current `.nav-row on nav-row--exp` center.
 
 ### Frontend and Styling
 
+- Frontend feature code lives under `frontend/src/{canvas,chat,crew,settings,shell,shared}/`; add new feature files to the matching folder instead of the `src/` root.
 - Use semantic CSS variables for themes (`--bg`, `--panel`, `--text`, `--muted`, `--line`, `--accent`, etc.); do not hardcode colors that break dark mode.
 - Canvas styling lives in `frontend/src/styles/canvas.css`; shell/settings/navigation styles live in `frontend/public/style.css`.
-- Respect the “Disable R corner effects” setting (`canvas-settings.ts` / `canvas-page` data attribute) for canvas components.
-- Keep app shell text in `ui-copy.ts` bilingual; keep default UI scale variables (`--ui-scale`) consistent.
+- Respect the “Disable R corner effects” setting (`frontend/src/canvas/canvas-settings.ts` / `canvas-page` data attribute) for canvas components.
+- Keep app shell text in `frontend/src/shared/ui-copy.ts` bilingual; keep default UI scale variables (`--ui-scale`) consistent.
 
 ### Crew and Build
 
-- Keep Crew production code (`crew*.go`, `frontend/src/CrewWorkspace.tsx`, `agent-crew.tsx`, etc.) and Build/Chat production code intact even if related test suites are absent.
+- Keep Crew production code (`crew*.go`, `frontend/src/crew/CrewWorkspace.tsx`, `frontend/src/crew/components/agent-crew.tsx`, etc.) and Build/Chat production code intact even if related test suites are absent.
 - Crew handoff uses artifact files via `Needs` / `Produces`; do not inject full transcripts into downstream prompts.
 - ACP agent registry is in `agentregistry.go`; supported built-in agents are OpenCode, Claude Code, and Codex.
 

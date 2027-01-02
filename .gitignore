@@ -32,6 +32,22 @@ frontend/node_modules
 # value for others and can leak local environment details.
 .cleanup-backup/
 
+# Crew and Build frontend pages are currently kept local-only until they are ready to publish.
+frontend/src/chat/
+frontend/src/crew/
+frontend/src/components/assistant-ui/
+frontend/src/intelligent-ui/
+frontend/src/hooks/
+frontend/src/components/attachment-state.ts
+frontend/src/components/useIsomorphicLayoutEffect.ts
+frontend/src/styles/agent-flame-graph.css
+frontend/src/styles/chat-shell.css
+frontend/src/styles/chat.css
+frontend/src/styles/context-map.css
+frontend/src/styles/crew.css
+frontend/src/styles/flow-line.css
+frontend/src/styles/newrun.css
+
 # Editors and OS
 .vscode/
 .idea/

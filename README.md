@@ -114,9 +114,18 @@ crew*.go                    Crew DAG runtime, worktrees, verification, gateway, 
 workspace.go                Shared workspace service
 terminalservice.go / terminal_agent*.go    Canvas PTY terminals
 webproxy.go / webmitm.go / webcookies.go / webpreview.go / webdevtools.go  Web nodes and proxy
-canvas-*.ts / Canvas*.tsx   Canvas model, rendering, nodes, and editor behavior
-frontend/src/               React app, UI copy, settings, components, styles
-frontend/src/styles/        Canvas, shared UI, chat, and crew styles
+frontend/src/
+  App.tsx / main.tsx        App entry and root shell
+  canvas/                   Infinite canvas, web/terminal/text/media nodes, markdown editor
+  chat/                     Build workspace, ACP runtime, model picker, chat history
+  crew/                     Crew workspace and Crew UI components
+  settings/                 Settings page, appearance, navigation metadata
+  shell/                    Sidebar, title bar, navigation, brand, view transitions
+  shared/                   UI copy, motion, presence, workspace events, focus memory
+  components/               Arc, assistant-ui, and shared UI primitives
+  intelligent-ui/           Safe Intelligent UI schema and renderer
+  styles/                   Canvas, shared UI, chat, and crew stylesheets
+frontend/bindings/anser/    Generated Wails TypeScript bindings
 frontend/public/style.css   Shell, settings, navigation, dialogs, themes
 build/                      Wails platform build configs, icons, packaging tasks
 docs/                       Runtime and design documentation
@@ -129,7 +138,7 @@ docs/                       Runtime and design documentation
 - **Terminal nodes** stream a real PTY and use xterm.js. URLs in output are clickable and create web nodes in the current canvas/workspace.
 - **Text nodes** support rich formatting (`bold`, italic, strikethrough, underline, highlight, color) with Markdown serialization. Formatting preserves the original text selection.
 - **Media nodes** store large images/videos in IndexedDB so they survive restarts and keep high-resolution assets sharp on high-DPI displays.
-- Canvas settings live in `canvas-settings.ts` and synchronize through localStorage keys and custom events.
+- Canvas settings live in `frontend/src/canvas/canvas-settings.ts` and synchronize through localStorage keys and custom events.
 
 ## Agents and Crew
 
@@ -168,6 +177,7 @@ Application data is stored under `os.UserConfigDir()/Anser` (on Windows: `%AppDa
 - No built-in role templates for common task graphs yet.
 - Crew node retries and interactive conflict iteration are manual.
 - Build embeds detection for three agents; additional agents can be added through the agent registry.
+- Crew and Build frontend pages are currently kept local-only and excluded from the public repository.
 - No automated frontend test suite yet.
 
 ## Security

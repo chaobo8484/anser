@@ -5,11 +5,10 @@ import '@fontsource-variable/geist'
 
 /* Component stylesheets live in src/styles and are imported through the
    bundler; public/style.css is served as-is by Vite, so an @import there cannot
-   reach files outside public/. Crew UI is no longer rendered, so its stylesheet
-   is kept on disk but not loaded; shared bits it used to own live in shared-ui.css. */
+   reach files outside public/. Crew/Build stylesheets are local-only for now;
+   shared bits live in shared-ui.css. */
 import './styles/shared-ui.css'
 import './styles/tailwind.css'
-import './styles/chat-shell.css'
 import './styles/canvas.css'
 import '@videojs/react/video/skin.css'
 

@@ -23,7 +23,7 @@ import { motionTokens } from "../lib/motion-tokens";
 import {
   CANVAS_DELETE_HOLD_EVENT,
   readCanvasDeleteHold,
-} from "../../../canvas-settings";
+} from "../../../canvas/canvas-settings";
 
 /**
  * Compact icon button that commits only after a deliberate hold. The fill

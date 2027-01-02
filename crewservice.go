@@ -13,7 +13,7 @@ import (
 )
 
 // The JSON field names of the following structs must exactly match
-// CrewAgent / CrewTool / CrewApproval / CrewProject in frontend/src/components/ui/agent-crew.tsx
+// CrewAgent / CrewTool / CrewApproval / CrewProject in frontend/src/crew/components/agent-crew.tsx
 // so the frontend can render them directly.
 // Note: CrewAgent's logo / modelLogo are ReactNode and cannot be provided by Go, so they are omitted;
 // icons are expressed uniformly via icon (the AgentIconName string).
